@@ -36,6 +36,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
@@ -69,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -113,6 +115,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            model.checkForUpdate(packageManager.getPackageInfo(packageName, 0).versionName ?: "0")
+        }
         setContent { LongarmApp(model) }
     }
 }
@@ -248,6 +253,7 @@ private fun AppContent(model: DeviceViewModel, page: Page, showPage: (Page) -> U
         }
         else -> {
             TopRow(model.current?.name ?: "Longarm", onMenu, model.current?.role == "server")
+            model.update?.let { UpdateCard(model, it) }
             Controls(model)
         }
     }
@@ -537,13 +543,16 @@ private fun AiTab(model: DeviceViewModel, ai: AiState) {
 @Composable
 private fun ControlSections(model: DeviceViewModel, state: DeviceState) {
     state.battery?.let { Battery(it) }
+    state.sensors?.let { Sensors(it) }
     state.system?.let { System(it) }
     state.containers?.let { Containers(model, it) }
     state.cards.forEach { InfoCard(it) }
     Screens(model, state)
     Sound(model, state)
-    state.keyboard?.let { Keyboard(model, it) }
+    state.keyboard?.let { Keyboard(model, it, state.keyboardKind) }
     state.power?.let { Power(model, it) }
+    state.laptop?.let { Laptop(model, it) }
+    state.automations?.takeIf { it.isNotEmpty() }?.let { Automations(model, it) }
     state.device?.let { DevicePower(model, it) }
 }
 
@@ -730,12 +739,20 @@ private fun Swatch(hex: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Keyboard(model: DeviceViewModel, keyboard: KeyboardState) {
+private fun Keyboard(model: DeviceViewModel, keyboard: KeyboardState, kind: String?) {
     var zone by remember { mutableStateOf<Int?>(null) }
     var hue by remember { mutableStateOf(180f) }
-    Section("Keyboard") {
+    Section(if (kind == "white") "Keyboard backlight" else "Keyboard") {
         Choices(listOf("Off" to "Off", "Low" to "Low", "High" to "High"), keyboard.brightness) {
             model.setKeyboardBrightness(it)
+        }
+        if (kind == "white") return@Section
+        if (kind == "spectrum") {
+            Text(
+                "Per-key keyboard: the four zones are four bands of columns.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         Text("Effect", style = MaterialTheme.typography.labelLarge)
         val effects = keyboard.effects.filter { it != "off" }.map { it to (EFFECT_NAMES[it] ?: it) }
@@ -780,9 +797,126 @@ private fun Power(model: DeviceViewModel, power: PowerState) {
             }
         }
         Text("Charging", style = MaterialTheme.typography.labelLarge)
-        Choices(CHARGE_MODES.map { it.second to it.third }, power.chargeMode) { label ->
+        val offered = CHARGE_MODES.filter { power.chargeModes == null || it.second in power.chargeModes }
+        Choices(offered.map { it.second to it.third }, power.chargeMode) { label ->
             val mode = CHARGE_MODES.first { it.second == label }
             ask(askFirst, "Change charging to ${mode.third}?") { model.setChargeMode(mode.first, label) }
+        }
+    }
+}
+
+private fun reading(value: Int?, unit: String) = value?.let { "$it$unit" } ?: "—"
+
+@Composable
+private fun Meter(label: String, value: String, fraction: Float?) {
+    Reading(label, value)
+    if (fraction != null) {
+        val danger = fraction > 0.85f
+        LinearProgressIndicator(
+            progress = { fraction.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth(),
+            color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
+private fun Sensors(sensors: SensorState) {
+    Section("Sensors") {
+        sensors.cpu?.let { cpu ->
+            Text("CPU", style = MaterialTheme.typography.labelLarge)
+            Meter("Use", reading(cpu.use, "%"), cpu.use?.let { it / 100f })
+            Meter("Temperature", reading(cpu.temp, " °C"), cpu.temp?.let { it / 100f })
+            cpu.fan?.let { Meter("Fan", "$it rpm", it / sensors.fanScale.toFloat()) }
+        }
+        sensors.gpu?.let { gpu ->
+            Text("GPU", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+            if (gpu.state == "suspended") {
+                Text(
+                    "Asleep, saving power",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Meter("Use", reading(gpu.use, "%"), gpu.use?.let { it / 100f })
+                gpu.power?.let { Reading("Power", "%.1f W".format(it)) }
+            }
+            Meter("Temperature", reading(gpu.temp, " °C"), gpu.temp?.let { it / 100f })
+            gpu.fan?.let { Meter("Fan", "$it rpm", it / sensors.fanScale.toFloat()) }
+        }
+    }
+}
+
+@Composable
+private fun SwitchLine(title: String, hint: String, on: Boolean, onFlip: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title)
+            if (hint.isNotBlank()) {
+                Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Switch(on, onFlip)
+    }
+}
+
+@Composable
+private fun Laptop(model: DeviceViewModel, laptop: LaptopState) {
+    Section(laptop.model.ifBlank { "Laptop" }) {
+        laptop.toggles.forEach { toggle ->
+            SwitchLine(toggle.label, toggle.hint, toggle.on) { model.setLaptopToggle(toggle.key, it) }
+        }
+        laptop.micMuted?.let { muted ->
+            SwitchLine("Microphone", "Mutes or unmutes the default microphone.", !muted) { model.setMicMuted(!it) }
+        }
+        if (laptop.refreshRates.size > 1) {
+            Text("Refresh rate", style = MaterialTheme.typography.labelLarge)
+            Choices(laptop.refreshRates.map { "$it" to "$it Hz" }, laptop.refreshRate?.toString()) {
+                model.setRefreshRate(it.toInt())
+            }
+        }
+        laptop.dgpu?.let { Reading("NVIDIA GPU", if (it == "active") "Awake" else if (it == "suspended") "Asleep" else it) }
+        OutlinedButton({ model.screensOff() }, Modifier.fillMaxWidth()) { Text("Turn off the screens") }
+    }
+}
+
+@Composable
+private fun Automations(model: DeviceViewModel, automations: List<Automation>) {
+    Section("Automations") {
+        automations.forEach { rule ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(rule.name)
+                    Text(
+                        rule.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton({ model.runAutomation(rule) }) { Text("Run") }
+                Switch(rule.enabled, { model.setAutomationEnabled(rule, it) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(model: DeviceViewModel, release: Release) {
+    val links = LocalUriHandler.current
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Longarm ${release.version} is out", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Download it and open the file to update. Your devices and settings stay.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton({ model.skipUpdate() }) { Text("Skip this version") }
+                TextButton({ links.openUri(release.page) }) { Text("What's new") }
+                Box(Modifier.weight(1f))
+                Button({ links.openUri(release.apk ?: release.page) }) { Text("Download") }
+            }
         }
     }
 }

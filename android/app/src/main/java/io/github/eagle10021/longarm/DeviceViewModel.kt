@@ -406,6 +406,58 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         send("charge-mode", "/power", JSONObject().put("charge_mode", word))
     }
 
+    /** A newer Longarm on GitHub, shown until it's installed or skipped. */
+    var update by mutableStateOf<Release?>(null)
+        private set
+
+    fun checkForUpdate(installed: String) {
+        if (!settings.checkUpdates) return
+        viewModelScope.launch {
+            val latest = latestRelease() ?: return@launch
+            if (isNewer(latest.version, installed) && latest.version != settings.skippedVersion) update = latest
+        }
+    }
+
+    fun skipUpdate() {
+        update?.let { settings.skipVersion(it.version) }
+        update = null
+    }
+
+    private fun updateLaptop(change: (LaptopState) -> LaptopState) {
+        state = state?.let { s -> s.copy(laptop = s.laptop?.let(change)) }
+    }
+
+    fun setLaptopToggle(key: String, on: Boolean) {
+        updateLaptop { l -> l.copy(toggles = l.toggles.map { if (it.key == key) it.copy(on = on) else it }) }
+        send("toggle-$key", "/laptop", JSONObject().put("toggle", key).put("on", on))
+    }
+
+    fun setRefreshRate(hz: Int) {
+        updateLaptop { it.copy(refreshRate = hz) }
+        send("refresh-rate", "/laptop", JSONObject().put("refresh_rate", hz))
+    }
+
+    fun setMicMuted(muted: Boolean) {
+        updateLaptop { it.copy(micMuted = muted) }
+        send("mic", "/laptop", JSONObject().put("mic_muted", muted))
+    }
+
+    fun screensOff() {
+        send("screens-off", "/laptop", JSONObject().put("screens_off", true))
+    }
+
+    fun runAutomation(automation: Automation) {
+        send("run-${automation.id}", "/automations", JSONObject().put("run", automation.id))
+        holdPollsUntil = 0L  // what the steps changed arrives with the next reading
+    }
+
+    fun setAutomationEnabled(automation: Automation, enabled: Boolean) {
+        state = state?.let { s ->
+            s.copy(automations = s.automations?.map { if (it.id == automation.id) it.copy(enabled = enabled) else it })
+        }
+        send("automation-${automation.id}", "/automations", JSONObject().put("id", automation.id).put("enabled", enabled))
+    }
+
     private fun keepLit(keyboard: KeyboardState) = keyboard.brightness.takeIf { it != "Off" } ?: "High"
 
     private companion object {

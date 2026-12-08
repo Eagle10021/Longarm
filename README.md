@@ -11,7 +11,7 @@ Each machine runs a small agent, and the app shows only what that machine can do
 - **Specs:** model, processor, memory, graphics, storage and network addresses.
 - **AI:** switch between local AI engines, with one running at a time.
 - **Custom cards:** read-only information from your own script.
-- **[Legion Control](https://github.com/Eagle10021/Legion-Controller):** on Lenovo Legion laptops, also keyboard lighting, battery, power profile and charging mode.
+- **[Legion Control](https://github.com/Eagle10021/Legion-Controller):** on Lenovo Legion laptops, also keyboard lighting (4-zone and per-key RGB, or just the brightness of a white backlight), battery, power profile, the charging modes the laptop offers, CPU and GPU sensors, the laptop's switches (Always-on USB, Fn Lock, camera, touchpad, Windows key, overdrive, fans, Hybrid mode, whichever it has), refresh rate, microphone, turning the screens off, and running or pausing its automations. Needs Legion Control from December 2026 or later; older versions show the rest as before.
 
 - **Settings:** light or dark mode, Material You, colour presets, custom themes with your own background picture, refresh speed, and which actions ask first.
 
@@ -78,6 +78,10 @@ A cards command prints JSON, and is run at most once a minute:
 ```json
 [{"title": "Backups", "rows": [{"label": "Photos", "value": "success", "warning": false}]}]
 ```
+
+## Updates
+
+When the app opens, it asks GitHub for Longarm's newest release. If there's a newer one, a card offers **Download** (open the file to update; devices and settings stay), **What's new** or **Skip this version**. Turn it off under **Settings → Updates**. Nothing else is sent to GitHub. Versions before 0.3.0 don't check, so install 0.3.0 by hand once.
 
 ## Restart and shutdown
 

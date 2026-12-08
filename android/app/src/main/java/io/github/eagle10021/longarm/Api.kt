@@ -28,9 +28,28 @@ data class KeyboardState(
     val effects: List<String>,
 )
 
+data class LaptopToggle(val key: String, val label: String, val hint: String, val on: Boolean)
+
+/** A Legion laptop's own controls (Legion Control only). */
+data class LaptopState(
+    val model: String,
+    val toggles: List<LaptopToggle>,
+    val refreshRates: List<Int>,
+    val refreshRate: Int?,
+    val micMuted: Boolean?,
+    val dgpu: String?,
+)
+
+/** One processor's readings; null where the device can't read it. */
+data class ChipReading(val use: Int?, val clock: Int?, val temp: Int?, val fan: Int?, val power: Double?, val state: String?)
+
+data class SensorState(val cpu: ChipReading?, val gpu: ChipReading?, val fanScale: Int)
+
+data class Automation(val id: String, val name: String, val enabled: Boolean, val summary: String)
+
 data class BatteryState(val percent: Int, val status: String, val watts: Int, val estimate: String)
 
-data class PowerState(val chargeMode: String, val profile: String?, val profiles: List<String>)
+data class PowerState(val chargeMode: String, val profile: String?, val profiles: List<String>, val chargeModes: List<String>?)
 
 data class Disk(val path: String, val percent: Int)
 
@@ -60,6 +79,11 @@ data class Card(val title: String, val rows: List<CardRow>)
 data class DeviceState(
     val device: DeviceInfo?,
     val keyboard: KeyboardState?,
+    /** rgb4, spectrum or white; empty when the keyboard isn't lit, null when the device doesn't say. */
+    val keyboardKind: String?,
+    val laptop: LaptopState?,
+    val sensors: SensorState?,
+    val automations: List<Automation>?,
     val battery: BatteryState?,
     val power: PowerState?,
     val system: SystemState?,
@@ -174,6 +198,10 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         return DeviceState(
             device = json.optJSONObject("device")?.let(::parseDevice),
             keyboard = json.optJSONObject("keyboard")?.let(::parseKeyboard),
+            keyboardKind = if (json.has("keyboard_kind")) json.getString("keyboard_kind") else null,
+            laptop = json.optJSONObject("laptop")?.let(::parseLaptop),
+            sensors = json.optJSONObject("sensors")?.let(::parseSensors),
+            automations = json.optJSONArray("automations")?.let(::parseAutomations),
             battery = json.optJSONObject("battery")?.let(::parseBattery),
             power = if (json.has("charge_mode")) parsePower(json) else null,
             system = json.optJSONObject("system")?.let(::parseSystem),
@@ -230,7 +258,47 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         chargeMode = json.getString("charge_mode"),
         profile = if (json.isNull("power_profile")) null else json.getString("power_profile"),
         profiles = (json.optJSONArray("power_profiles") ?: JSONArray()).strings(),
+        chargeModes = json.optJSONArray("charge_modes")?.strings(),
     )
+
+    private fun parseLaptop(laptop: JSONObject): LaptopState {
+        val toggles = laptop.optJSONArray("toggles") ?: JSONArray()
+        val rates = laptop.optJSONArray("refresh_rates") ?: JSONArray()
+        return LaptopState(
+            model = laptop.optString("model"),
+            toggles = List(toggles.length()) { i ->
+                val t = toggles.getJSONObject(i)
+                LaptopToggle(t.getString("key"), t.getString("label"), t.optString("hint"), t.optBoolean("on"))
+            },
+            refreshRates = List(rates.length()) { rates.getInt(it) },
+            refreshRate = laptop.optIntOrNull("refresh_rate"),
+            micMuted = if (laptop.isNull("mic_muted")) null else laptop.optBoolean("mic_muted"),
+            dgpu = if (laptop.isNull("dgpu")) null else laptop.optString("dgpu"),
+        )
+    }
+
+    private fun parseChip(chip: JSONObject) = ChipReading(
+        use = chip.optIntOrNull("use"),
+        clock = chip.optIntOrNull("clock"),
+        temp = chip.optIntOrNull("temp"),
+        fan = chip.optIntOrNull("fan"),
+        power = if (chip.isNull("power")) null else chip.optDouble("power").takeUnless { it.isNaN() },
+        state = if (chip.isNull("state")) null else chip.optString("state").ifBlank { null },
+    )
+
+    private fun parseSensors(sensors: JSONObject) = SensorState(
+        cpu = sensors.optJSONObject("cpu")?.let(::parseChip),
+        gpu = sensors.optJSONObject("gpu")?.let(::parseChip),
+        fanScale = sensors.optInt("fan_scale", 5500),
+    )
+
+    private fun parseAutomations(rules: JSONArray) = List(rules.length()) { i ->
+        val rule = rules.getJSONObject(i)
+        Automation(rule.getString("id"), rule.optString("name"), rule.optBoolean("enabled", true), rule.optString("summary"))
+    }
+
+    private fun JSONObject.optIntOrNull(name: String): Int? =
+        if (!has(name) || isNull(name)) null else optDouble(name).takeUnless { it.isNaN() }?.toInt()
 
     private fun parseSystem(system: JSONObject): SystemState {
         val disks = system.optJSONArray("disks") ?: JSONArray()

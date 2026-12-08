@@ -116,6 +116,11 @@ class SettingsStore(private val context: Context) {
         private set
     var confirmPower by mutableStateOf(prefs.getBoolean("confirm_power", false))
         private set
+    var checkUpdates by mutableStateOf(prefs.getBoolean("check_updates", true))
+        private set
+    /** A newer version the person chose not to hear about again. */
+    var skippedVersion by mutableStateOf(prefs.getString("skipped_version", "") ?: "")
+        private set
 
     /** The theme being edited, previewed across the app until it's saved or cancelled. */
     var draft by mutableStateOf<CustomTheme?>(null)
@@ -189,6 +194,16 @@ class SettingsStore(private val context: Context) {
     fun updateConfirmPower(on: Boolean) {
         confirmPower = on
         prefs.edit { putBoolean("confirm_power", on) }
+    }
+
+    fun updateCheckUpdates(on: Boolean) {
+        checkUpdates = on
+        prefs.edit { putBoolean("check_updates", on) }
+    }
+
+    fun skipVersion(version: String) {
+        skippedVersion = version
+        prefs.edit { putString("skipped_version", version) }
     }
 
     fun startNewTheme() {
@@ -444,6 +459,10 @@ fun SettingsTab(store: SettingsStore) {
         SwitchRow("Restarting a container", store.confirmRestart) { store.updateConfirmRestart(it) }
         SwitchRow("Switching the AI engine", store.confirmAi) { store.updateConfirmAi(it) }
         SwitchRow("Changing power or charging", store.confirmPower) { store.updateConfirmPower(it) }
+    }
+    SettingsSection("Updates") {
+        Text("When the app opens, it asks GitHub for Longarm's newest release and tells you if there's a newer one.")
+        SwitchRow("Tell me about new versions", store.checkUpdates) { store.updateCheckUpdates(it) }
     }
 }
 
