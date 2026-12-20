@@ -209,7 +209,7 @@ def answer_from_command_line(flag, code):
 
 def apply_answers(api):
     for answer in CONFIG_DIR.glob(f"{ANSWER_PREFIX}*"):
-        _, _, _, verdict, code = answer.name.split("-")
+        verdict, _, code = answer.name[len(ANSWER_PREFIX):].partition("-")
         answer.unlink(missing_ok=True)
         logging.info("Pairing %s: %s", code, verdict if api.answer_pairing(code, verdict == "allow") else "no match")
 
