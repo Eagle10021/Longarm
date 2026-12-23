@@ -1,5 +1,6 @@
 package io.github.eagle10021.longarm
 
+import android.net.Uri
 import java.io.IOException
 import java.net.URL
 import java.security.MessageDigest
@@ -16,7 +17,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Screen(val id: String, val label: String, val internal: Boolean, val percent: Int)
+data class Screen(
+    val id: String,
+    val label: String,
+    val internal: Boolean,
+    val percent: Int,
+    /** Whether the screen follows the light around it; null when the device can't do that. */
+    val auto: Boolean?,
+)
+
+data class Wallpaper(val id: String, val name: String, val folder: String, val current: Boolean)
 
 data class KeyboardState(
     val effect: String,
@@ -91,6 +101,7 @@ data class DeviceState(
     val ai: AiState?,
     val cards: List<Card>,
     val screens: List<Screen>,
+    val wallpapers: Boolean,
     val volumePercent: Int?,
     val muted: Boolean,
 )
@@ -142,12 +153,32 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         }
     }
 
+    suspend fun wallpapers(): List<Wallpaper> = withContext(Dispatchers.IO) {
+        val found = JSONObject(request("GET", "/wallpapers", null)).getJSONArray("wallpapers")
+        List(found.length()) { i ->
+            found.getJSONObject(i).let {
+                Wallpaper(it.getString("id"), it.getString("name"), it.optString("folder"), it.getBoolean("current"))
+            }
+        }
+    }
+
+    suspend fun wallpaperThumbnail(id: String): ByteArray = withContext(Dispatchers.IO) {
+        exchange("GET", "/wallpapers/thumb/$id", null) { it.inputStream.use { stream -> stream.readBytes() } }
+    }
+
+    /** Stores a picture on the device and returns its id there. */
+    suspend fun uploadWallpaper(name: String, picture: ByteArray): String = withContext(Dispatchers.IO) {
+        val headers = mapOf("Content-Type" to "application/octet-stream", "X-File-Name" to Uri.encode(name))
+        val reply = exchange("POST", "/wallpapers/upload", picture, headers) { it.inputStream.bufferedReader().readText() }
+        JSONObject(reply).getString("id")
+    }
+
     suspend fun post(path: String, body: JSONObject) {
         withContext(Dispatchers.IO) { request("POST", path, body.toString()) }
     }
 
     /** Connects before anything is sent, so a request is never repeated on a second address. */
-    private fun connect(method: String, path: String, hasBody: Boolean): HttpsURLConnection {
+    private fun connect(method: String, path: String, bodySize: Int?, headers: Map<String, String>): HttpsURLConnection {
         var lastError: IOException? = null
         for (address in listOf(preferred) + addresses.filter { it != preferred }) {
             val connection = URL("https://$address$path").openConnection() as HttpsURLConnection
@@ -158,10 +189,12 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
             connection.readTimeout = READ_TIMEOUT_MS
             connection.requestMethod = method
             connection.setRequestProperty("Authorization", "Bearer $token")
-            if (hasBody) {
+            if (bodySize != null) {
                 connection.doOutput = true
+                connection.setFixedLengthStreamingMode(bodySize)
                 connection.setRequestProperty("Content-Type", "application/json")
             }
+            headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
             try {
                 connection.connect()
                 preferred = address
@@ -175,10 +208,19 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         throw lastError ?: IOException("No address for this device")
     }
 
-    private fun request(method: String, path: String, body: String?): String {
-        val connection = connect(method, path, body != null)
+    private fun request(method: String, path: String, body: String?): String =
+        exchange(method, path, body?.toByteArray()) { it.inputStream.bufferedReader().use { reader -> reader.readText() } }
+
+    private fun <T> exchange(
+        method: String,
+        path: String,
+        body: ByteArray?,
+        headers: Map<String, String> = emptyMap(),
+        read: (HttpsURLConnection) -> T,
+    ): T {
+        val connection = connect(method, path, body?.size, headers)
         try {
-            if (body != null) connection.outputStream.use { it.write(body.toByteArray()) }
+            if (body != null) connection.outputStream.use { it.write(body) }
             val code = connection.responseCode
             if (code == 401) throw ApiException("This device rejected the token. Pair it again.")
             if (code >= 400) {
@@ -186,7 +228,7 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
                 val reason = runCatching { JSONObject(reply).optString("error") }.getOrDefault("")
                 throw ApiException(reason.ifBlank { "The device answered with error $code" })
             }
-            return connection.inputStream.bufferedReader().use { it.readText() }
+            return read(connection)
         } finally {
             connection.disconnect()
         }
@@ -215,8 +257,10 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
                     screen.getString("label"),
                     screen.getBoolean("internal"),
                     screen.getInt("percent"),
+                    if (screen.has("auto")) screen.getBoolean("auto") else null,
                 )
             },
+            wallpapers = json.optBoolean("wallpapers"),
             volumePercent = volume?.getInt("percent"),
             muted = volume?.getBoolean("muted") ?: false,
         )

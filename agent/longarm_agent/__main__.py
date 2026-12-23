@@ -11,6 +11,8 @@ Settings are in ~/.config/longarm/agent.json, created on the first run with a ne
     containers     true to list Docker containers and allow restarting them
     cards_command  a command that prints extra read-only cards as JSON (see the README)
     ai_engines     local AI Docker Compose stacks to switch between (see the README)
+    auto_brightness_command   turns automatic brightness on or off (see the README)
+    wallpaper_folders, wallpaper_command   pictures the app may set as the wallpaper (see the README)
     listen         addresses to listen on; empty means Tailscale and the home network
     role           "computer" or "server"; servers have no sleep or lock, and start with shutdown turned off
     allow_restart, allow_shutdown   whether the app may restart or power off this machine
@@ -32,7 +34,8 @@ from .phone_api import PhoneAPI, certificate_fingerprint, ensure_certificate, fo
 CONFIG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "longarm"
 CONFIG = CONFIG_DIR / "agent.json"
 DEFAULTS = {"enabled": True, "listen": "", "port": 47126, "token": "", "disks": ["/"], "containers": False,
-            "cards_command": [], "ai_engines": []}
+            "cards_command": [], "ai_engines": [], "auto_brightness_command": [],
+            "wallpaper_folders": [], "wallpaper_command": []}
 TEMPERATURE_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal")
 CONTAINER_CACHE_S = 5
 CARDS_CACHE_S = 60

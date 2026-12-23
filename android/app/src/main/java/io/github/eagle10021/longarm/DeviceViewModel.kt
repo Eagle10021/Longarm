@@ -2,22 +2,31 @@ package io.github.eagle10021.longarm
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -65,6 +74,12 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var specs by mutableStateOf<List<CardRow>?>(null)
         private set
+    var wallpapers by mutableStateOf<List<Wallpaper>?>(null)
+        private set
+    /** The wallpaper being set, or an empty string while one is sent to the device. */
+    var changingWallpaper by mutableStateOf<String?>(null)
+        private set
+    private val thumbnails = HashMap<String, ImageBitmap>()
     var found by mutableStateOf<List<Found>>(emptyList())
         private set
     var scanning by mutableStateOf(false)
@@ -122,6 +137,8 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         api = apiFor(device)
         state = null
         specs = null
+        wallpapers = null
+        thumbnails.clear()
         connectedAddress = ""
         error = null
         holdPollsUntil = 0L
@@ -142,6 +159,77 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
                 error = describe(e)
             }
         }
+    }
+
+    /** Runs work against the current device, and shows what went wrong if it fails. */
+    private fun withDevice(work: suspend (DeviceApi) -> Unit): Job? {
+        val asked = api ?: return null
+        return viewModelScope.launch {
+            try {
+                work(asked)
+            } catch (e: IOException) {
+                error = describe(e)
+            } catch (e: ApiException) {
+                error = describe(e)
+            } catch (e: JSONException) {
+                error = describe(e)
+            }
+        }
+    }
+
+    fun loadWallpapers() = withDevice { asked ->
+        val listed = asked.wallpapers()
+        if (asked === api) wallpapers = listed
+    }
+
+    suspend fun thumbnail(id: String): ImageBitmap? {
+        thumbnails[id]?.let { return it }
+        val asked = api ?: return null
+        return try {
+            val bytes = asked.wallpaperThumbnail(id)
+            val picture = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+            picture?.asImageBitmap()?.also { if (asked === api) thumbnails[id] = it }
+        } catch (_: IOException) {
+            null
+        } catch (_: ApiException) {
+            null
+        }
+    }
+
+    fun setWallpaper(id: String) = changeWallpaper(id) { asked -> apply(asked, id) }
+
+    /** Sends a picture from the phone and sets it. Formats the devices can't read are converted to JPEG. */
+    fun uploadWallpaper(uri: Uri) = changeWallpaper("") { asked ->
+        val resolver = getApplication<Application>().contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Wallpaper"
+        val picture = withContext(Dispatchers.IO) {
+            if (resolver.getType(uri) in setOf("image/jpeg", "image/png", "image/webp")) {
+                resolver.openInputStream(uri)?.use { it.readBytes() }
+            } else {
+                val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                ByteArrayOutputStream().also { decoded.compress(Bitmap.CompressFormat.JPEG, 94, it) }.toByteArray()
+            }
+        } ?: throw IOException("The picture could not be opened")
+        apply(asked, asked.uploadWallpaper(name, picture))
+    }
+
+    private suspend fun apply(asked: DeviceApi, id: String) {
+        asked.post("/wallpapers/set", JSONObject().put("id", id))
+        val listed = asked.wallpapers()
+        if (asked === api) wallpapers = listed
+    }
+
+    private fun changeWallpaper(id: String, work: suspend (DeviceApi) -> Unit) {
+        if (changingWallpaper != null) return
+        changingWallpaper = id
+        val job = withDevice {
+            work(it)
+            error = null
+        }
+        if (job == null) changingWallpaper = null else job.invokeOnCompletion { changingWallpaper = null }
     }
 
     /** Looks on the local network and asks every paired device for its Tailscale peers. */
@@ -342,6 +430,13 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         send("brightness-${screen.id}", "/brightness", JSONObject().put("screen", screen.id).put("percent", percent))
     }
 
+    fun setAutoBrightness(on: Boolean) {
+        state = state?.let { s ->
+            s.copy(screens = s.screens.map { if (it.auto != null) it.copy(auto = on) else it })
+        }
+        send("brightness-auto", "/brightness", JSONObject().put("auto", on))
+    }
+
     fun setVolume(percent: Int) {
         state = state?.copy(volumePercent = percent)
         send("volume", "/volume", JSONObject().put("percent", percent))
@@ -364,11 +459,11 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         send("effect", "/keyboard", JSONObject().put("effect", effect))
     }
 
-    /** Colours one zone (0-3), or all four when zone is null. Coloured light also ends the "off" effect. */
+    /** Colours one zone, or every zone when zone is null. Coloured light also ends the "off" effect. */
     fun setColor(zone: Int?, hex: String) {
         val keyboard = state?.keyboard ?: return
         val colors = if (zone == null) {
-            List(4) { hex }
+            List(keyboard.colors.size.coerceAtLeast(1)) { hex }
         } else {
             keyboard.colors.mapIndexed { i, color -> if (i == zone) hex else color }
         }

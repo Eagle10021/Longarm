@@ -9,8 +9,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,16 +31,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -61,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,11 +75,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -495,7 +504,7 @@ private fun Controls(model: DeviceViewModel) {
     )
     val state = model.state
     var selectedTab by rememberSaveable(device?.id) { mutableStateOf(0) }
-    val tabs = listOfNotNull("Controls", "Specs", "AI".takeIf { state?.ai != null })
+    val tabs = listOfNotNull("Controls", "Wallpapers".takeIf { state?.wallpapers == true }, "Specs", "AI".takeIf { state?.ai != null })
     val tab = selectedTab.coerceAtMost(tabs.lastIndex)
     PrimaryTabRow(selectedTabIndex = tab) {
         tabs.forEachIndexed { index, title ->
@@ -504,6 +513,7 @@ private fun Controls(model: DeviceViewModel) {
     }
     when {
         tabs[tab] == "Specs" -> Specs(model)
+        tabs[tab] == "Wallpapers" -> Wallpapers(model)
         tabs[tab] == "AI" && state?.ai != null -> AiTab(model, state.ai)
         state == null -> Text(if (model.error == null) "Connecting" else "Waiting for this device")
         else -> ControlSections(model, state)
@@ -519,6 +529,86 @@ private fun Specs(model: DeviceViewModel) {
         Text("Loading")
     } else {
         Section("About this device") { rows.forEach { Reading(it.label, it.value) } }
+    }
+}
+
+private const val WALLPAPERS_PER_PAGE = 24
+
+@Composable
+private fun Wallpapers(model: DeviceViewModel) {
+    val device = model.current
+    LaunchedEffect(device?.id) { model.loadWallpapers() }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { model.uploadWallpaper(it) }
+    }
+    var shown by rememberSaveable(device?.id) { mutableStateOf(WALLPAPERS_PER_PAGE) }
+    val changing = model.changingWallpaper
+    Button(
+        { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        Modifier.fillMaxWidth(),
+        enabled = changing == null,
+    ) { Text(if (changing == "") "Sending the picture" else "Use a picture from this phone") }
+    val all = model.wallpapers
+    if (all == null) {
+        Text("Loading")
+        return
+    }
+    if (all.isEmpty()) Text("There are no pictures in this device's wallpaper folders yet.")
+    var search by rememberSaveable(device?.id) { mutableStateOf("") }
+    if (all.size > WALLPAPERS_PER_PAGE) {
+        OutlinedTextField(
+            search,
+            { search = it; shown = WALLPAPERS_PER_PAGE },
+            Modifier.fillMaxWidth(),
+            label = { Text("Search ${all.size} wallpapers") },
+            singleLine = true,
+        )
+    }
+    val words = search.lowercase().split(" ").filter { it.isNotBlank() }
+    // the current wallpaper comes first, so that it can be found among many
+    val matching = all.filter { w -> words.all { it in "${w.folder} ${w.name}".lowercase() } }.sortedByDescending { it.current }
+    if (all.isNotEmpty() && matching.isEmpty()) Text("No wallpaper matches that search.")
+    matching.take(shown).chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            pair.forEach { WallpaperTile(model, it, changing, Modifier.weight(1f)) }
+            if (pair.size == 1) Box(Modifier.weight(1f))
+        }
+    }
+    if (matching.size > shown) {
+        OutlinedButton({ shown += WALLPAPERS_PER_PAGE }, Modifier.fillMaxWidth()) { Text("Show more") }
+    }
+}
+
+@Composable
+private fun WallpaperTile(model: DeviceViewModel, wallpaper: Wallpaper, changing: String?, modifier: Modifier) {
+    val picture by produceState<ImageBitmap?>(null, wallpaper.id) { value = model.thumbnail(wallpaper.id) }
+    val shape = RoundedCornerShape(16.dp)
+    val edge = if (wallpaper.current) MaterialTheme.colorScheme.primary else Color.Transparent
+    Column(
+        modifier.clickable(enabled = changing == null, onClickLabel = "Set as wallpaper") { model.setWallpaper(wallpaper.id) },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceVariant).border(3.dp, edge, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            if (changing == wallpaper.id) CircularProgressIndicator()
+        }
+        Text(
+            if (wallpaper.current) "${wallpaper.name} (current)" else wallpaper.name,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            wallpaper.folder,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -686,6 +776,12 @@ private fun Screens(model: DeviceViewModel, state: DeviceState) {
         state.screens.forEach { screen ->
             val label = if (screen.internal) "Built-in screen" else screen.label
             PercentSlider(label, screen.percent) { model.setBrightness(screen, it) }
+            screen.auto?.let { auto ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Automatic brightness", Modifier.weight(1f))
+                    Switch(auto, { model.setAutoBrightness(it) })
+                }
+            }
         }
     }
 }
@@ -760,7 +856,8 @@ private fun Keyboard(model: DeviceViewModel, keyboard: KeyboardState, kind: Stri
         Text("Speed", style = MaterialTheme.typography.labelLarge)
         Choices((1..4).map { "$it" to "$it" }, "${keyboard.speed}") { model.setSpeed(it.toInt()) }
         Text("Zones", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             FilterChip(zone == null, { zone = null }, { Text("All") })
             keyboard.colors.forEachIndexed { i, hex -> Swatch(hex, zone == i) { zone = i } }
         }

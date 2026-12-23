@@ -5,6 +5,7 @@ Control your Linux computers and servers from your Android phone, over Tailscale
 Each machine runs a small agent, and the app shows only what that machine can do.
 
 - **Controls:** screen brightness for each monitor, volume and mute.
+- **Wallpapers:** browse the pictures on the device, set one, or send one from the phone. Thumbnails need `ffmpeg`.
 - **Device:** lock, sleep, restart and shut down, each with its own safeguards.
 - **System:** CPU, temperature, memory, disks and uptime.
 - **Containers:** see Docker containers and restart them, with a confirmation first.
@@ -19,7 +20,7 @@ Each machine runs a small agent, and the app shows only what that machine can do
 
 - Android 12 or newer.
 - Linux with Python 3.10 or newer, and `openssl`.
-- For volume, `pactl`. For brightness, KDE Plasma 6. For Docker features, the `docker` command.
+- For volume, `pactl`. For brightness, KDE Plasma 6, or a built-in screen on other desktops. For Docker features, the `docker` command.
 - Tailscale, your home network, or both.
 
 ## Install
@@ -62,6 +63,9 @@ The agent reads `~/.config/longarm/agent.json`, which is created with a new toke
 | `containers` | `true` to list Docker containers and allow restarting them. |
 | `cards_command` | A command, as a list, that prints custom cards. |
 | `ai_engines` | Local AI engines the app can switch between. |
+| `auto_brightness_command` | A command, as a list, that is run with `status` (it prints `on` or `off`), `on` or `off` added. Adds an **Automatic brightness** switch under the built-in screen. |
+| `wallpaper_folders` | Folders of pictures the app can set as the wallpaper. Pictures sent from the phone go into a `Longarm uploads` folder inside the first one. Empty hides the Wallpapers tab. |
+| `wallpaper_command` | A command, as a list, that sets the picture whose path is added to it, and prints the current one without a path. Empty uses Plasma. |
 | `role` | `computer` or `server`. Servers have no lock or sleep, start with shutdown turned off, and need their name typed to shut down. |
 | `allow_restart`, `allow_shutdown` | Whether the app may restart or power off this machine. |
 

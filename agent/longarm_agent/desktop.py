@@ -1,4 +1,4 @@
-"""Desktop controls for the Longarm app: brightness through Plasma, volume through PipeWire or PulseAudio."""
+"""Desktop controls for the Longarm app: brightness through Plasma or the backlight, volume through PipeWire or PulseAudio."""
 import json
 import logging
 import os
@@ -15,6 +15,7 @@ BRIGHTNESS_PATH = "/org/kde/ScreenBrightness"
 DISPLAY_INTERFACE = "org.kde.ScreenBrightness.Display"
 SUPPRESS_OSD = 1  # SetBrightness flag: no on-screen indicator on the laptop for a change made from the phone
 SINK = "@DEFAULT_SINK@"
+BACKLIGHTS = "/sys/class/backlight"  # built-in screens, for desktops without Plasma's brightness service
 
 
 def _run(*cmd):
@@ -37,7 +38,7 @@ def _properties(path, interface, *names):
 
 
 def screens():
-    """Every screen Plasma can dim: [{"id", "label", "internal", "percent"}]. Empty outside Plasma."""
+    """Every screen that can be dimmed: [{"id", "label", "internal", "percent"}]. Outside Plasma, the built-in one."""
     names = _properties(BRIGHTNESS_PATH, BRIGHTNESS_SERVICE, "DisplaysDBusNames")
     found = []
     for name in names[0] if names else []:
@@ -46,11 +47,38 @@ def screens():
         if values and values[3] > 0:
             found.append({"id": name, "label": values[0], "internal": values[1],
                           "percent": round(values[2] * 100 / values[3])})
-    return found
+    return found if names is not None else _backlights()
+
+
+def _backlights():
+    """The built-in screen's backlight in the form of screens(). Firmware interfaces are preferred to raw ones."""
+    try:
+        names = os.listdir(BACKLIGHTS)
+    except OSError:
+        return []
+    order = {"firmware": 0, "platform": 1, "raw": 2}
+    for name in sorted(names, key=lambda n: (order.get(_read(f"{BACKLIGHTS}/{n}/type"), 3), n)):
+        level, maximum = _read(f"{BACKLIGHTS}/{name}/brightness"), _read(f"{BACKLIGHTS}/{name}/max_brightness")
+        if level.isdigit() and maximum.isdigit() and int(maximum) > 0:
+            return [{"id": f"backlight:{name}", "label": "Built-in screen", "internal": True,
+                     "percent": round(int(level) * 100 / int(maximum))}]
+    return []
+
+
+def _set_backlight(name, percent):
+    """Set through logind, which lets the logged-in user do it. Never fully off, since some screens go black at 0."""
+    maximum = _read(f"{BACKLIGHTS}/{name}/max_brightness")
+    if not maximum.isdigit():
+        return False
+    value = max(1, round(max(1, min(100, percent)) * int(maximum) / 100))
+    return _run("busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight", name, str(value)) is not None
 
 
 def set_brightness(screen, percent):
     """True if the brightness of a screen named by screens() was set."""
+    if any(screen == found["id"] for found in _backlights()):
+        return _set_backlight(screen.removeprefix("backlight:"), percent)
     if not re.fullmatch(r"display\d+", screen):
         return False
     path = f"{BRIGHTNESS_PATH}/{screen}"
@@ -60,6 +88,16 @@ def set_brightness(screen, percent):
     value = round(max(0, min(100, percent)) * maximum[0] / 100)
     return _run("busctl", "--user", "call", BRIGHTNESS_SERVICE, path, DISPLAY_INTERFACE, "SetBrightness", "iu",
                 str(value), str(SUPPRESS_OSD)) is not None
+
+
+def auto_brightness(command):
+    """Whether automatic brightness is on, asked of the configured command, or None without one."""
+    answer = (_run(*command, "status") or "").strip() if command else ""
+    return {"on": True, "off": False}.get(answer)
+
+
+def set_auto_brightness(command, on):
+    return bool(command) and _run(*command, "on" if on else "off") is not None
 
 
 def volume():

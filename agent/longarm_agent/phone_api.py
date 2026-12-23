@@ -15,9 +15,12 @@ Every other request needs "Authorization: Bearer <token>".
     GET  /specs       label and value rows describing this machine
     GET  /state       the sections this machine has: device, keyboard, battery, power, system, containers, screens,
                       volume
-    POST /keyboard    any of: effect, color, colors (4), brightness (Low/High/Off), speed (1-4), profile
+    POST /keyboard    any of: effect, color, colors (one per zone; other counts are spread), brightness (Low/High/Off), speed (1-4), profile
     POST /power       charge_mode (normal/conservation/rapid) and/or power_profile
-    POST /brightness  {"screen": "display0", "percent": 50}
+    POST /brightness  {"screen": "display0", "percent": 50}, or {"auto": true} where the built-in screen has "auto"
+    GET  /wallpapers  the pictures this device offers; thumbnails are at /wallpapers/thumb/ID
+    POST /wallpapers/set     {"id": ID}
+    POST /wallpapers/upload  a picture as the body, its name percent-encoded in X-File-Name
     POST /volume      {"percent": 40} and/or {"muted": true}
     POST /device/action    {"action": "lock", "sleep", "restart" or "shutdown"}
     POST /device/settings  any of: role ("computer" or "server"), allow_restart, allow_shutdown
@@ -42,6 +45,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import desktop
+from .wallpapers import MAX_UPLOAD_BYTES, Wallpapers
 
 log = logging.getLogger(__name__)
 
@@ -142,6 +146,7 @@ class PhoneAPI:
         self.on_pair_request = on_pair_request
         self.extra_state = extra_state
         self.save_config = save_config
+        self.wallpapers = Wallpapers(config)
         self._device_lock = threading.Lock()
         self._power_checked = (-POWER_CHECK_CACHE_S, {})
         self._specs = None
@@ -330,8 +335,17 @@ class PhoneAPI:
         extra = self.extra_state() if self.extra_state else {}
         if not state:
             return state
-        return {**state, **extra, "device": self._device_state(), "screens": desktop.screens(),
-                "volume": desktop.volume()}
+        return {**state, **extra, "device": self._device_state(), "screens": self._screens(),
+                "volume": desktop.volume(), "wallpapers": self.wallpapers.available()}
+
+    def _screens(self):
+        """The screens; the built-in one also has "auto" when this device can follow the light around it."""
+        screens = desktop.screens()
+        auto = desktop.auto_brightness(self.config.get("auto_brightness_command"))
+        for screen in screens:
+            if screen["internal"] and auto is not None:
+                screen["auto"] = auto
+        return screens
 
     def _role(self):
         return "server" if self.config.get("role") == "server" else "computer"
@@ -398,6 +412,8 @@ class PhoneAPI:
         """(HTTP status, reply) for a POST."""
         if path in self.extra_routes:
             return self.extra_routes[path](body)
+        if path == "/wallpapers/set" and self.wallpapers.available():
+            return self.wallpapers.apply(body)
         if path == "/device/settings":
             return self._update_device(body)
         if path == "/device/action":
@@ -410,6 +426,9 @@ class PhoneAPI:
             self.on_command(command)
             return 202, {"queued": True}
         if path == "/brightness":
+            if isinstance(body.get("auto"), bool):
+                done = desktop.set_auto_brightness(self.config.get("auto_brightness_command"), body["auto"])
+                return (200, {"ok": True}) if done else (502, {"error": "not set"})
             percent = body.get("percent")
             if not isinstance(body.get("screen"), str) or not _is_percent(percent):
                 return 400, {"error": "expected screen and percent"}
@@ -435,6 +454,32 @@ class PhoneAPI:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _reply_picture(self, data):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _upload(self):
+                """Handled before the size limit on other requests, and only kept from a paired phone."""
+                try:
+                    length = max(0, int(self.headers.get("Content-Length", 0)))
+                except ValueError:
+                    return self._reply(400, {"error": "bad length"})
+                sent = hmac.compare_digest(self.headers.get("Authorization", "").encode(),
+                                           f"Bearer {api.config['token']}".encode())
+                body = _Body(self.rfile, length)
+                if not sent:
+                    answer, spare = (401, {"error": "unauthorized"}), MAX_BODY_BYTES
+                elif not api.wallpapers.available():
+                    answer, spare = (404, {"error": "not found"}), MAX_BODY_BYTES
+                else:
+                    name = urllib.parse.unquote(self.headers.get("X-File-Name", ""))
+                    answer, spare = api.wallpapers.upload(name, body, length), MAX_UPLOAD_BYTES
+                body.discard(spare)  # as in do_POST: a refusal only arrives once the body has been read
+                self._reply(*answer)
+
             def _authorized(self):
                 sent = self.headers.get("Authorization", "").encode()
                 if hmac.compare_digest(sent, f"Bearer {api.config['token']}".encode()):
@@ -452,16 +497,23 @@ class PhoneAPI:
                 if self.path == "/specs":
                     api._specs = api._specs or desktop.specs()
                     return self._reply(200, {"specs": api._specs})
+                if self.path == "/wallpapers" and api.wallpapers.available():
+                    return self._reply(200, api.wallpapers.listing())
+                if self.path.startswith("/wallpapers/thumb/"):
+                    picture = api.wallpapers.thumbnail(self.path.rsplit("/", 1)[1])
+                    return self._reply_picture(picture) if picture else self._reply(404, {"error": "no picture"})
                 if self.path != "/state":
                     return self._reply(404, {"error": "not found"})
                 state = api._full_state()
                 self._reply(200, state) if state else self._reply(503, {"error": "starting"})
 
             def do_POST(self):
+                if self.path == "/wallpapers/upload":
+                    return self._upload()
                 # The body is read before any refusal: closing with it unread resets the connection, and the
                 # client would see a network failure in place of the reply
                 try:
-                    raw = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), MAX_BODY_BYTES))
+                    raw = self.rfile.read(max(0, min(int(self.headers.get("Content-Length", 0)), MAX_BODY_BYTES)))
                 except ValueError:
                     return self._reply(400, {"error": "bad length"})
                 pairing = {"/pair/request": api._request_pairing, "/pair/poll": api._poll_pairing}.get(self.path)
@@ -479,6 +531,22 @@ class PhoneAPI:
                 pass
 
         return Handler
+
+
+class _Body:
+    """A request body that remembers how much of it is still unread."""
+
+    def __init__(self, stream, length):
+        self.stream, self.left = stream, length
+
+    def read(self, size):
+        data = self.stream.read(min(size, self.left))
+        self.left = self.left - len(data) if data else 0
+        return data
+
+    def discard(self, limit):
+        while self.left and limit > 0:
+            limit -= len(self.read(65536)) or limit
 
 
 def _is_percent(value):
