@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,12 +68,16 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +86,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -98,6 +105,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlin.math.log10
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -646,6 +655,7 @@ private fun ControlSections(model: DeviceViewModel, state: DeviceState) {
     state.battery?.let { Battery(it) }
     state.sensors?.let { Sensors(it) }
     state.system?.let { System(it) }
+    if (state.ports) Ports(model)
     state.containers?.let { Containers(model, it) }
     state.cards.forEach { InfoCard(it) }
     Screens(model, state)
@@ -944,6 +954,100 @@ private fun UsbKeyboardLights(model: DeviceViewModel, keyboard: UsbKeyboard) {
         if (keyboard.playing != null) {
             OutlinedButton({ model.stopOnKeyboard() }, Modifier.fillMaxWidth()) { Text("Stop the video") }
         }
+    }
+}
+
+private fun bytesText(bytes: Long) = when {
+    bytes >= 1_000_000_000 -> "%.2f GB".format(bytes / 1e9)
+    bytes >= 10_000_000 -> "${bytes / 1_000_000} MB"
+    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
+    bytes >= 1_000 -> "${bytes / 1_000} KB"
+    else -> "$bytes B"
+}
+
+/** Colour and name of a connection's speed. */
+private fun linkTone(mbps: Double) = when {
+    mbps >= 10_000 -> Color(0xFFFF7396)
+    mbps >= 5_000 -> Color(0xFFFFC94D)
+    mbps >= 1_000 -> Color(0xFF5FE0A8)
+    mbps >= 100 -> Color(0xFF6CC4FF)
+    else -> Color(0xFFC9B6C4)
+}
+
+private fun linkText(mbps: Double) = when {
+    mbps <= 0 -> null
+    mbps >= 1000 -> "${(mbps / 1000).toString().removeSuffix(".0")} Gbps"
+    else -> "${mbps.toString().removeSuffix(".0")} Mbps"
+}
+
+/** What is plugged into the device. Each connection is a cable whose dashes run the way the data goes. */
+@Composable
+private fun Ports(model: DeviceViewModel) {
+    var ports by remember(model.current?.id) { mutableStateOf<List<Port>?>(null) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, model.current?.id) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.watchPorts { ports = it } }
+    }
+    val shown = ports ?: return
+    Section("Ports") {
+        if (shown.isEmpty()) Text("Nothing is plugged in.")
+        shown.forEach { port -> key(port.id) { PortRow(port) } }
+        if (shown.any { it.estimate && it.received + it.sent > 0 }) {
+            Text("~ is an estimate: the device only counts transfers there.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PortRow(port: Port) {
+    val about = if (port.estimate) "~" else ""
+    val rate = listOfNotNull(
+        port.received.takeIf { it > 0 }?.let { "↓ $about${bytesText(it)}/s" },
+        port.sent.takeIf { it > 0 }?.let { "↑ $about${bytesText(it)}/s" },
+    ).joinToString("  ").ifEmpty { "Idle" }
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(port.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(rate, color = if (rate == "Idle") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+        }
+        Cable(port)
+        linkText(port.mbps)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Two lanes: received data runs to the left, sent data to the right, faster and denser the more there is. */
+@Composable
+private fun Cable(port: Port) {
+    val received = remember { mutableFloatStateOf(0f) }
+    val sent = remember { mutableFloatStateOf(0f) }
+    val now by rememberUpdatedState(port)
+    fun level(bytes: Long) = if (bytes <= 0) 0f else (log10(bytes / 100f).coerceIn(0f, 6f) / 6f * 8).roundToInt() / 8f
+    if (port.received + port.sent > 0) {
+        LaunchedEffect(Unit) {
+            var before = withFrameNanos { it }
+            while (true) withFrameNanos { frame ->
+                val seconds = (frame - before) / 1e9f
+                before = frame
+                received.floatValue += seconds * (28 + level(now.received) * 200)
+                sent.floatValue += seconds * (28 + level(now.sent) * 200)
+            }
+        }
+    }
+    val sleeve = MaterialTheme.colorScheme.surfaceContainerHighest
+    val tone = linkTone(port.mbps)
+    Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+        drawRoundRect(sleeve, cornerRadius = CornerRadius(size.height / 2))
+        fun lane(y: Float, amount: Float, travelled: Float) {
+            val dash = (4 + amount * 16).dp.toPx()
+            val gap = (8 + 70 * (1 - amount)).dp.toPx()
+            drawLine(tone, Offset(size.height / 2, y), Offset(size.width - size.height / 2, y), 3.dp.toPx(), StrokeCap.Round,
+                PathEffect.dashPathEffect(floatArrayOf(dash, gap), travelled.dp.toPx() % (dash + gap)))
+        }
+        if (port.received > 0) lane(size.height * 0.32f, level(port.received), received.floatValue)
+        if (port.sent > 0) lane(size.height * 0.68f, level(port.sent), -sent.floatValue)
     }
 }
 

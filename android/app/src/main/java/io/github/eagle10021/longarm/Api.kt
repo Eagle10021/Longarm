@@ -60,6 +60,19 @@ data class KeyboardLayout(val width: Float, val height: Float, val keys: List<Dr
 /** How bright each key is, from 0 to 1. No levels while the keyboard shows its own lighting, which can't be read. */
 class KeyboardFrame(val layout: KeyboardLayout, val levels: FloatArray?)
 
+/** Something plugged into the device, or one of its networks, with the bytes moving through it each second. */
+data class Port(
+    val id: String,
+    val name: String,
+    val kind: String,
+    /** Speed of the connection in Mbit/s, 0 when unknown. */
+    val mbps: Double,
+    val received: Long,
+    val sent: Long,
+    /** Worked out from the number of transfers rather than counted. */
+    val estimate: Boolean,
+)
+
 /** A USB keyboard with its own lighting, such as a Royal Kludge one. */
 data class UsbKeyboard(
     val name: String,
@@ -129,6 +142,8 @@ data class DeviceState(
     /** rgb4, spectrum or white; empty when the keyboard isn't lit, null when the device doesn't say. */
     val keyboardKind: String?,
     val usbKeyboard: UsbKeyboard?,
+    /** The device can show what is plugged into it, live. */
+    val ports: Boolean,
     val laptop: LaptopState?,
     val sensors: SensorState?,
     val automations: List<Automation>?,
@@ -228,6 +243,25 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         }
     }.flowOn(Dispatchers.IO).conflate()
 
+    /** What is plugged in and how much data moves, until the collector stops. */
+    fun portReadings(): Flow<List<Port>> = flow {
+        val connection = connect("GET", "/ports/live", null, emptyMap())
+        try {
+            if (connection.responseCode != 200) throw ApiException("No live view")
+            connection.inputStream.bufferedReader().use { reader ->
+                while (true) emit(parsePorts(JSONArray(reader.readLine() ?: break)))
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }.flowOn(Dispatchers.IO).conflate()
+
+    private fun parsePorts(ports: JSONArray) = List(ports.length()) { i ->
+        val p = ports.getJSONObject(i)
+        Port(p.getString("id"), p.getString("name"), p.getString("kind"), p.getDouble("mbps"), p.getLong("in"),
+            p.getLong("out"), p.optBoolean("estimate"))
+    }
+
     private fun parseLayout(json: JSONObject): KeyboardLayout {
         val keys = json.getJSONArray("keys")
         return KeyboardLayout(json.getDouble("width").toFloat(), json.getDouble("height").toFloat(), List(keys.length()) { i ->
@@ -310,6 +344,7 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
             keyboard = json.optJSONObject("keyboard")?.let(::parseKeyboard),
             keyboardKind = if (json.has("keyboard_kind")) json.getString("keyboard_kind") else null,
             usbKeyboard = json.optJSONObject("usb_keyboard")?.let(::parseUsbKeyboard),
+            ports = json.optBoolean("ports"),
             laptop = json.optJSONObject("laptop")?.let(::parseLaptop),
             sensors = json.optJSONObject("sensors")?.let(::parseSensors),
             automations = json.optJSONArray("automations")?.let(::parseAutomations),

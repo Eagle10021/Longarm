@@ -13,6 +13,7 @@ Settings are in ~/.config/longarm/agent.json, created on the first run with a ne
     ai_engines     local AI Docker Compose stacks to switch between (see the README)
     auto_brightness_command   turns automatic brightness on or off (see the README)
     keyboard_command  lighting of a USB keyboard, for example through Kludge Knight (see the README)
+    ports          false to stop the app from showing what is plugged in and how much data moves
     wallpaper_folders, wallpaper_command   pictures the app may set as the wallpaper (see the README)
     listen         addresses to listen on; empty means Tailscale and the home network
     role           "computer" or "server"; servers have no sleep or lock, and start with shutdown turned off
@@ -29,13 +30,14 @@ import sys
 import threading
 import time
 
+from . import ports
 from .desktop import AIEngines
 from .phone_api import PhoneAPI, certificate_fingerprint, ensure_certificate, format_pairing_code, wanted_addresses
 
 CONFIG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "longarm"
 CONFIG = CONFIG_DIR / "agent.json"
 DEFAULTS = {"enabled": True, "listen": "", "port": 47126, "token": "", "disks": ["/"], "containers": False,
-            "cards_command": [], "ai_engines": [], "auto_brightness_command": [], "keyboard_command": [],
+            "cards_command": [], "ai_engines": [], "auto_brightness_command": [], "keyboard_command": [], "ports": True,
             "wallpaper_folders": [], "wallpaper_command": []}
 TEMPERATURE_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal")
 CONTAINER_CACHE_S = 5
@@ -316,7 +318,7 @@ def main():
     keyboard = UsbKeyboard(config["keyboard_command"]) if config["keyboard_command"] else None
 
     def state():
-        snapshot = {"system": stats.snapshot()}
+        snapshot = {"system": stats.snapshot(), "ports": config["ports"]}
         if containers:
             snapshot["containers"] = containers.list()
         if cards:
@@ -332,13 +334,19 @@ def main():
     if keyboard:
         routes["/usb-keyboard"] = keyboard.route
 
+    streams = {}
+    if keyboard:
+        streams["/usb-keyboard/live"] = keyboard.stream
+    if config["ports"]:
+        streams["/ports/live"] = ports.stream
+
     def pair_requested(phone, code):
         logging.info("%s asks to connect. Check its code is %s, then run: python3 -m longarm_agent --approve %s",
                      phone, code, code)
 
     extra = (lambda: {"ai": ai.state()}) if ai else None
     api = PhoneAPI(config, state, None, str(CONFIG_DIR), routes, pair_requested, extra, lambda: save_config(config),
-                   {"/usb-keyboard/live": keyboard.stream} if keyboard else None)
+                   streams)
     logging.info("Longarm agent: %s on %s", api.status, ", ".join(api.addresses) or "no address yet")
     while True:
         time.sleep(1)

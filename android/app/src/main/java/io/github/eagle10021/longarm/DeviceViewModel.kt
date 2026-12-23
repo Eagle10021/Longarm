@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -515,12 +516,16 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         k.copy(effect = k.effects.firstOrNull { it.message }?.id, playing = null)
     }
 
+    suspend fun watchKeyboard(show: (KeyboardFrame) -> Unit) = watch({ it.keyboardFrames() }, show)
+
+    suspend fun watchPorts(show: (List<Port>) -> Unit) = watch({ it.portReadings() }, show)
+
     /** Runs until cancelled, connecting again when the live view breaks off. */
-    suspend fun watchKeyboard(show: (KeyboardFrame) -> Unit) {
+    private suspend fun <T> watch(live: (DeviceApi) -> Flow<T>, show: (T) -> Unit) {
         while (true) {
             val asked = api ?: return
             try {
-                asked.keyboardFrames().collect(show)
+                live(asked).collect(show)
             } catch (_: IOException) {
             } catch (_: ApiException) {
             } catch (_: JSONException) {

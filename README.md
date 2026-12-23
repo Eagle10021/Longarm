@@ -8,6 +8,7 @@ Each machine runs a small agent, and the app shows only what that machine can do
 - **Wallpapers:** browse the pictures on the device, set one, or send one from the phone. Thumbnails need `ffmpeg`.
 - **Device:** lock, sleep, restart and shut down, each with its own safeguards.
 - **System:** CPU, temperature, memory, disks and uptime.
+- **Ports:** what is plugged into the computer, how fast each connection is, and data moving through it live, in both directions.
 - **Containers:** see Docker containers and restart them, with a confirmation first.
 - **Specs:** model, processor, memory, graphics, storage and network addresses.
 - **AI:** switch between local AI engines, with one running at a time.
@@ -72,6 +73,7 @@ The agent reads `~/.config/longarm/agent.json`, which is created with a new toke
 | `cards_command` | A command, as a list, that prints custom cards. |
 | `ai_engines` | Local AI engines the app can switch between. |
 | `auto_brightness_command` | A command, as a list, that is run with `status` (it prints `on` or `off`), `on` or `off` added. Adds an **Automatic brightness** switch under the built-in screen. |
+| `ports` | `false` to stop the app from showing what is plugged into the computer and how much data moves through each connection. |
 | `keyboard_command` | A command, as a list, for the lighting of a USB keyboard, such as `["~/.local/bin/kludgeknight", "remote"]` for Royal Kludge keyboards. It prints the keyboard's state as JSON; a change is added as JSON. With `live` (a file holding the newest frame, two hexadecimal digits per key) and `layout` in the state, the app also mirrors the keys. |
 | `wallpaper_folders` | Folders of pictures the app can set as the wallpaper. Pictures sent from the phone go into a `Longarm uploads` folder inside the first one. Empty hides the Wallpapers tab. |
 | `wallpaper_command` | A command, as a list, that sets the picture whose path is added to it, and prints the current one without a path. Empty uses Plasma. |

@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.eagle10021.longarm"
         minSdk = 31
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.7.0"
+        versionCode = 9
+        versionName = "0.8.0"
     }
 
     // signing.properties stays out of the repository; without it, release builds are unsigned
