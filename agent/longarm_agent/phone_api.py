@@ -24,7 +24,7 @@ Every other request needs "Authorization: Bearer <token>".
     POST /volume      {"percent": 40} and/or {"muted": true}
     POST /device/action    {"action": "lock", "sleep", "restart" or "shutdown"}
     POST /device/settings  any of: role ("computer" or "server"), allow_restart, allow_shutdown
-Further routes can be added with extra_routes.
+Further routes can be added with extra_routes, and endless answers, one line at a time, with extra_streams.
 """
 import concurrent.futures
 import hashlib
@@ -53,6 +53,7 @@ KEYBOARD_KEYS = ("effect", "color", "colors", "brightness", "speed", "profile")
 POWER_KEYS = ("charge_mode", "power_profile")
 RETRY_S = 30  # Tailscale and the network can come up after this program does
 CONNECTION_TIMEOUT_S = 15
+MAX_STREAMS = 4
 MAX_BODY_BYTES = 4096
 DISCOVERY_PORT = 47127
 DISCOVERY_REQUEST = b"longarm-discover-1"
@@ -130,11 +131,12 @@ def _probe(name, address, port):
 
 class PhoneAPI:
     def __init__(self, config, get_state, on_command, cert_dir, extra_routes=None, on_pair_request=None,
-                 extra_state=None, save_config=None):
+                 extra_state=None, save_config=None, extra_streams=None):
         """
         get_state() returns the latest snapshot. on_command(dict) must be safe to call from any thread, and is None
         on machines without keyboard and power controls. extra_routes maps a POST path to fn(body) -> (status, reply).
         on_pair_request(phone name, code) is called from a server thread when a phone asks to pair.
+        extra_streams maps a GET path to fn() -> an iterator of text lines, sent as they come, or None.
         extra_state() adds sections to /state, and is called on the request's own thread.
         save_config() stores config after the phone changes the device settings kept in it.
         """
@@ -143,6 +145,8 @@ class PhoneAPI:
         self.on_command = on_command
         self.cert_dir = cert_dir
         self.extra_routes = extra_routes or {}
+        self.extra_streams = extra_streams or {}
+        self._stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
         self.on_pair_request = on_pair_request
         self.extra_state = extra_state
         self.save_config = save_config
@@ -461,6 +465,23 @@ class PhoneAPI:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _stream(self, lines):
+                """Ends when the phone hangs up, which shows at the next line."""
+                if lines is None:
+                    return self._reply(404, {"error": "not found"})
+                if not api._stream_slots.acquire(blocking=False):
+                    return self._reply(503, {"error": "too many live views"})
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    for line in lines:
+                        self.wfile.write(line.encode() + b"\n")
+                except OSError:
+                    pass
+                finally:
+                    api._stream_slots.release()
+
             def _upload(self):
                 """Handled before the size limit on other requests, and only kept from a paired phone."""
                 try:
@@ -492,6 +513,8 @@ class PhoneAPI:
                     return self._reply(200, api._hello())
                 if not self._authorized():
                     return
+                if self.path in api.extra_streams:
+                    return self._stream(api.extra_streams[self.path]())
                 if self.path == "/peers":
                     return self._reply(200, {"peers": api.peers()})
                 if self.path == "/specs":

@@ -13,6 +13,10 @@ import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,7 +42,21 @@ data class KeyboardState(
     val effects: List<String>,
 )
 
-data class KeyboardEffect(val id: Int, val name: String, val speed: Boolean, val brightness: Boolean, val color: Boolean)
+data class KeyboardEffect(
+    val id: Int, val name: String, val speed: Boolean, val brightness: Boolean, val color: Boolean,
+    /** Drawn by the device rather than by the keyboard itself. */
+    val custom: Boolean,
+    /** A pattern whose keys can be tapped. */
+    val paint: Boolean,
+)
+
+/** A key to draw, in the units of [KeyboardLayout]. */
+data class DrawnKey(val x: Float, val y: Float, val width: Float, val height: Float, val label: String, val index: Int)
+
+data class KeyboardLayout(val width: Float, val height: Float, val keys: List<DrawnKey>)
+
+/** How bright each key is, from 0 to 1. No levels while the keyboard shows its own lighting, which can't be read. */
+class KeyboardFrame(val layout: KeyboardLayout, val levels: FloatArray?)
 
 /** A USB keyboard with its own lighting, such as a Royal Kludge one. */
 data class UsbKeyboard(
@@ -52,6 +70,7 @@ data class UsbKeyboard(
     val sleep: Int,
     val videos: List<String>,
     val playing: String?,
+    val live: Boolean,
 )
 
 data class LaptopToggle(val key: String, val label: String, val hint: String, val on: Boolean)
@@ -190,6 +209,36 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         JSONObject(reply).getString("id")
     }
 
+    /** The keys of the USB keyboard as they light up, until the collector stops. */
+    fun keyboardFrames(): Flow<KeyboardFrame> = flow {
+        val connection = connect("GET", "/usb-keyboard/live", null, emptyMap())
+        try {
+            if (connection.responseCode != 200) throw ApiException("No live view")
+            connection.inputStream.bufferedReader().use { reader ->
+                val layout = parseLayout(JSONObject(reader.readLine() ?: return@use))
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    emit(KeyboardFrame(layout, parseLevels(line, layout.keys.size)))
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }.flowOn(Dispatchers.IO).conflate()
+
+    private fun parseLayout(json: JSONObject): KeyboardLayout {
+        val keys = json.getJSONArray("keys")
+        return KeyboardLayout(json.getDouble("width").toFloat(), json.getDouble("height").toFloat(), List(keys.length()) { i ->
+            val k = keys.getJSONArray(i)
+            fun size(at: Int) = k.getDouble(at).toFloat()
+            DrawnKey(size(0), size(1), size(2), size(3), k.getString(4), k.getInt(5))
+        })
+    }
+
+    private fun parseLevels(line: String, count: Int): FloatArray? =
+        if (line.length != count * 2) null
+        else FloatArray(count) { (line.substring(it * 2, it * 2 + 2).toIntOrNull(16) ?: 0) / 255f }
+
     suspend fun post(path: String, body: JSONObject) {
         withContext(Dispatchers.IO) { request("POST", path, body.toString()) }
     }
@@ -316,7 +365,7 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
             effects = List(effects.length()) { i ->
                 val e = effects.getJSONObject(i)
                 KeyboardEffect(e.getInt("id"), e.getString("name"), e.optBoolean("speed"), e.optBoolean("brightness"),
-                    e.optBoolean("color"))
+                    e.optBoolean("color"), e.optBoolean("custom"), e.optBoolean("paint"))
             },
             effect = keyboard.optIntOrNull("effect"),
             speed = keyboard.getInt("speed"),
@@ -325,6 +374,7 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
             sleep = keyboard.getInt("sleep"),
             videos = (keyboard.optJSONArray("videos") ?: JSONArray()).strings(),
             playing = if (keyboard.isNull("playing")) null else keyboard.getString("playing"),
+            live = keyboard.optBoolean("live"),
         )
     }
 

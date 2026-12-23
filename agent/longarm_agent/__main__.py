@@ -41,6 +41,7 @@ TEMPERATURE_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal")
 CONTAINER_CACHE_S = 5
 CARDS_CACHE_S = 60
 KEYBOARD_CACHE_S = 6
+KEYBOARD_FRAME_AGE_S = 2   # an older frame was left behind by a player that crashed
 RESTART_TIMEOUT_S = 180
 ANSWER_PREFIX = "pair-answer-"  # --approve and --deny leave a file with this prefix for the running agent
 
@@ -213,6 +214,8 @@ class UsbKeyboard:
         self.lock = threading.Lock()
         self.changing = threading.Lock()
         self.cached = None
+        self.layout = None     # how to draw the keys
+        self.live_file = None  # the newest frame: two hexadecimal digits per key
         self.cached_at = 0.0
         self.running = False
         self.changes = 0
@@ -228,7 +231,8 @@ class UsbKeyboard:
 
     def _keep(self, answer):
         if "error" not in answer:
-            self.cached = answer if answer.get("connected") else None
+            self.live_file, self.layout = answer.pop("live", None), answer.pop("layout", None)
+            self.cached = {**answer, "live": bool(self.live_file and self.layout)} if answer.get("connected") else None
         self.cached_at = time.monotonic()
 
     def _refresh(self):
@@ -245,6 +249,27 @@ class UsbKeyboard:
                 self.running = True
                 threading.Thread(target=self._refresh, daemon=True).start()
         return self.cached
+
+    def stream(self):
+        """The layout, then every new frame. "-" stands for the keyboard's own lighting, which can't be read."""
+        return self._frames(self.live_file, self.layout) if self.cached and self.live_file and self.layout else None
+
+    @staticmethod
+    def _frames(path, layout):
+        yield json.dumps(layout)
+        size, last, sent_at = 2 * len(layout["keys"]), None, 0.0
+        while True:
+            try:
+                with open(path, encoding="ascii") as f:
+                    fresh = time.time() - os.fstat(f.fileno()).st_mtime < KEYBOARD_FRAME_AGE_S
+                    frame = f.read(size)
+            except (OSError, UnicodeDecodeError):
+                fresh, frame = False, ""
+            frame = frame if fresh and len(frame) == size else "-"
+            if frame != last or time.monotonic() - sent_at > 1:  # repeated so that a phone that left is noticed
+                yield frame
+                last, sent_at = frame, time.monotonic()
+            time.sleep(0.05 if fresh else 0.25)
 
     def route(self, body):
         with self.changing:
@@ -312,7 +337,8 @@ def main():
                      phone, code, code)
 
     extra = (lambda: {"ai": ai.state()}) if ai else None
-    api = PhoneAPI(config, state, None, str(CONFIG_DIR), routes, pair_requested, extra, lambda: save_config(config))
+    api = PhoneAPI(config, state, None, str(CONFIG_DIR), routes, pair_requested, extra, lambda: save_config(config),
+                   {"/usb-keyboard/live": keyboard.stream} if keyboard else None)
     logging.info("Longarm agent: %s on %s", api.status, ", ".join(api.addresses) or "no address yet")
     while True:
         time.sleep(1)

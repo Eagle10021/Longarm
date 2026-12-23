@@ -508,6 +508,23 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playOnKeyboard(video: String) = changeUsbKeyboard("play", video) { it.copy(playing = video) }
 
+    /** The next of four levels for a key of the painted pattern. */
+    fun paintUsbKey(index: Int) = changeUsbKeyboard("paint", index) { it }
+
+    /** Runs until cancelled, connecting again when the live view breaks off. */
+    suspend fun watchKeyboard(show: (KeyboardFrame) -> Unit) {
+        while (true) {
+            val asked = api ?: return
+            try {
+                asked.keyboardFrames().collect(show)
+            } catch (_: IOException) {
+            } catch (_: ApiException) {
+            } catch (_: JSONException) {
+            }
+            delay(2000)
+        }
+    }
+
     fun stopOnKeyboard() = changeUsbKeyboard("stop", true) { it.copy(playing = null) }
 
     fun setPowerProfile(word: String, value: String) {

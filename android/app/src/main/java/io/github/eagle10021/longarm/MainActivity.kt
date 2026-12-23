@@ -12,10 +12,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -74,16 +76,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -885,8 +895,14 @@ private fun Keyboard(model: DeviceViewModel, keyboard: KeyboardState, kind: Stri
 private fun UsbKeyboardLights(model: DeviceViewModel, keyboard: UsbKeyboard) {
     val effect = keyboard.effects.firstOrNull { it.id == keyboard.effect }
     Section(keyboard.name) {
-        Text("Effect", style = MaterialTheme.typography.labelLarge)
-        ChipRow(keyboard.effects.map { "${it.id}" to it.name }, keyboard.effect?.toString()) { model.setUsbEffect(it.toInt()) }
+        if (keyboard.live) KeyboardPicture(model, effect?.paint == true)
+        val (custom, own) = keyboard.effects.partition { it.custom }
+        if (custom.isNotEmpty()) {
+            Text("Custom effects", style = MaterialTheme.typography.labelLarge)
+            ChipRow(custom.map { "${it.id}" to it.name }, keyboard.effect?.toString()) { model.setUsbEffect(it.toInt()) }
+        }
+        Text(if (custom.isEmpty()) "Effect" else "The keyboard's own effects", style = MaterialTheme.typography.labelLarge)
+        ChipRow(own.map { "${it.id}" to it.name }, keyboard.effect?.toString()) { model.setUsbEffect(it.toInt()) }
         Text("Brightness", style = MaterialTheme.typography.labelLarge)
         Choices((0..5).map { "$it" to if (it == 0) "Off" else "$it" }, "${keyboard.brightness}") {
             model.setUsbBrightness(it.toInt())
@@ -913,6 +929,58 @@ private fun UsbKeyboardLights(model: DeviceViewModel, keyboard: UsbKeyboard) {
             OutlinedButton({ model.stopOnKeyboard() }, Modifier.fillMaxWidth()) { Text("Stop the video") }
         }
     }
+}
+
+/** Mirrors the keys as the device lights them. */
+@Composable
+private fun KeyboardPicture(model: DeviceViewModel, painting: Boolean) {
+    var frame by remember(model.current?.id) { mutableStateOf<KeyboardFrame?>(null) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, model.current?.id) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.watchKeyboard { frame = it } }
+    }
+    val layout = frame?.layout ?: return
+    val text = rememberTextMeasurer()
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.labelSmall
+    val tap = if (!painting) Modifier else Modifier.pointerInput(layout) {
+        detectTapGestures { at ->
+            val x = at.x / size.width * layout.width
+            val y = at.y / size.height * layout.height
+            layout.keys.firstOrNull { x in it.x - 3..it.x + it.width + 3 && y in it.y - 4..it.y + it.height + 4 }
+                ?.let { model.paintUsbKey(it.index) }
+        }
+    }
+    Canvas(
+        Modifier.fillMaxWidth().aspectRatio(layout.width / layout.height)
+            .semantics { contentDescription = "The keyboard's lights" }.then(tap),
+    ) {
+        val unit = size.width / layout.width
+        val levels = frame?.levels
+        layout.keys.forEachIndexed { i, key ->
+            val level = levels?.getOrNull(i) ?: 0f
+            val corner = Offset(key.x * unit, key.y * unit)
+            val area = Size(key.width * unit, key.height * unit)
+            if (level > 0.04f) {
+                val halo = 4.dp.toPx() * level
+                drawRoundRect(colors.primary.copy(alpha = 0.35f * level), corner - Offset(halo, halo),
+                    Size(area.width + 2 * halo, area.height + 2 * halo), CornerRadius(7.dp.toPx()))
+            }
+            drawRoundRect(lerp(colors.surfaceContainerHighest, colors.primary, level), corner, area, CornerRadius(5.dp.toPx()))
+            val label = text.measure(key.label, style.copy(fontSize = (area.height * 0.3f).toSp(), letterSpacing = 0.sp),
+                maxLines = 1, softWrap = false)
+            if (label.size.width <= area.width) {
+                drawText(label, if (level > 0.55f) colors.onPrimary else colors.onSurfaceVariant,
+                    corner + Offset((area.width - label.size.width) / 2, (area.height - label.size.height) / 2))
+            }
+        }
+    }
+    val hint = when {
+        frame?.levels == null -> "The keyboard is running its own effect, which can't be mirrored."
+        painting -> "Tap a key: dim, half, full, off."
+        else -> null
+    }
+    if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
 }
 
 @Composable
