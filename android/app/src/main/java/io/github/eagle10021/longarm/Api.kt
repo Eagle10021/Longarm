@@ -48,6 +48,8 @@ data class KeyboardEffect(
     val custom: Boolean,
     /** A pattern whose keys can be tapped. */
     val paint: Boolean,
+    /** Spells a text on the keys. */
+    val message: Boolean,
 )
 
 /** A key to draw, in the units of [KeyboardLayout]. */
@@ -365,7 +367,8 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
             effects = List(effects.length()) { i ->
                 val e = effects.getJSONObject(i)
                 KeyboardEffect(e.getInt("id"), e.getString("name"), e.optBoolean("speed"), e.optBoolean("brightness"),
-                    e.optBoolean("color"), e.optBoolean("custom"), e.optBoolean("paint"))
+                    e.optBoolean("color"), e.optBoolean("custom"), e.optBoolean("paint"),
+                    e.optBoolean("message"))
             },
             effect = keyboard.optIntOrNull("effect"),
             speed = keyboard.getInt("speed"),

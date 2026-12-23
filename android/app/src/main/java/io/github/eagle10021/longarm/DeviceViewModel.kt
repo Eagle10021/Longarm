@@ -511,6 +511,10 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
     /** The next of four levels for a key of the painted pattern. */
     fun paintUsbKey(index: Int) = changeUsbKeyboard("paint", index) { it }
 
+    fun spellOnKeyboard(text: String) = changeUsbKeyboard("message", text) { k ->
+        k.copy(effect = k.effects.firstOrNull { it.message }?.id, playing = null)
+    }
+
     /** Runs until cancelled, connecting again when the live view breaks off. */
     suspend fun watchKeyboard(show: (KeyboardFrame) -> Unit) {
         while (true) {

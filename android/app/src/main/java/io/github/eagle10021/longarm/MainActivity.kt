@@ -106,6 +106,7 @@ private val EFFECT_NAMES = mapOf(
     "Police" to "Police", "Scanner" to "Scanner", "Heartbeat" to "Heartbeat", "Fire" to "Fire",
     "Battery" to "Battery", "Soft Wave" to "Soft wave",
 )
+private const val MESSAGE_MAX = 80
 private val PALETTE = listOf(
     "ff0000", "ff7a00", "ffd000", "39c5bb", "00ff00", "00b7ff", "0000ff", "8000ff", "ff00c8", "ffffff",
 )
@@ -900,6 +901,21 @@ private fun UsbKeyboardLights(model: DeviceViewModel, keyboard: UsbKeyboard) {
         if (custom.isNotEmpty()) {
             Text("Custom effects", style = MaterialTheme.typography.labelLarge)
             ChipRow(custom.map { "${it.id}" to it.name }, keyboard.effect?.toString()) { model.setUsbEffect(it.toInt()) }
+        }
+        if (custom.any { it.message }) {
+            var message by rememberSaveable { mutableStateOf("") }
+            OutlinedTextField(
+                message,
+                { message = it.take(MESSAGE_MAX) },
+                Modifier.fillMaxWidth(),
+                label = { Text("Secret message") },
+                supportingText = { Text("The keys spell it out, letter by letter, until you stop it.") },
+                singleLine = true,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ model.spellOnKeyboard(message) }, enabled = message.isNotBlank()) { Text("Spell it") }
+                if (effect?.message == true) OutlinedButton({ model.stopOnKeyboard() }) { Text("Stop") }
+            }
         }
         Text(if (custom.isEmpty()) "Effect" else "The keyboard's own effects", style = MaterialTheme.typography.labelLarge)
         ChipRow(own.map { "${it.id}" to it.name }, keyboard.effect?.toString()) { model.setUsbEffect(it.toInt()) }
