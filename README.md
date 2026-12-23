@@ -16,6 +16,14 @@ Each machine runs a small agent, and the app shows only what that machine can do
 
 - **Settings:** light or dark mode, Material You, colour presets, custom themes with your own background picture, refresh speed, and which actions ask first.
 
+## Screenshots
+
+With example data.
+
+| Controls | A USB keyboard spelling a message | Light mode |
+| --- | --- | --- |
+| ![Controls](docs/controls.webp) | ![Keyboard lighting](docs/keyboard.webp) | ![Light mode](docs/light.webp) |
+
 ## Requirements
 
 - Android 12 or newer.
