@@ -640,6 +640,7 @@ private fun ControlSections(model: DeviceViewModel, state: DeviceState) {
     Screens(model, state)
     Sound(model, state)
     state.keyboard?.let { Keyboard(model, it, state.keyboardKind) }
+    state.usbKeyboard?.let { UsbKeyboardLights(model, it) }
     state.power?.let { Power(model, it) }
     state.laptop?.let { Laptop(model, it) }
     state.automations?.takeIf { it.isNotEmpty() }?.let { Automations(model, it) }
@@ -876,6 +877,40 @@ private fun Keyboard(model: DeviceViewModel, keyboard: KeyboardState, kind: Stri
         if (keyboard.profiles.size > 1) {
             Text("Profile", style = MaterialTheme.typography.labelLarge)
             ChipRow(keyboard.profiles.map { it to it }, keyboard.profile) { model.setProfile(it) }
+        }
+    }
+}
+
+@Composable
+private fun UsbKeyboardLights(model: DeviceViewModel, keyboard: UsbKeyboard) {
+    val effect = keyboard.effects.firstOrNull { it.id == keyboard.effect }
+    Section(keyboard.name) {
+        Text("Effect", style = MaterialTheme.typography.labelLarge)
+        ChipRow(keyboard.effects.map { "${it.id}" to it.name }, keyboard.effect?.toString()) { model.setUsbEffect(it.toInt()) }
+        Text("Brightness", style = MaterialTheme.typography.labelLarge)
+        Choices((0..5).map { "$it" to if (it == 0) "Off" else "$it" }, "${keyboard.brightness}") {
+            model.setUsbBrightness(it.toInt())
+        }
+        if (effect?.speed == true) {
+            Text("Speed", style = MaterialTheme.typography.labelLarge)
+            Choices((1..5).map { "$it" to "$it" }, "${keyboard.speed}") { model.setUsbSpeed(it.toInt()) }
+        }
+        if (effect?.color == true) {
+            Text("Colour", style = MaterialTheme.typography.labelLarge)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PALETTE.forEach { hex -> Swatch(hex, hex == keyboard.color) { model.setUsbColor(hex) } }
+            }
+        }
+        Text("Turn the lights off after", style = MaterialTheme.typography.labelLarge)
+        ChipRow(listOf("1" to "5 min", "2" to "10 min", "3" to "20 min", "4" to "30 min", "5" to "Never"), "${keyboard.sleep}") {
+            model.setUsbSleep(it.toInt())
+        }
+        if (keyboard.videos.isNotEmpty()) {
+            Text("Play a video on the keys", style = MaterialTheme.typography.labelLarge)
+            ChipRow(keyboard.videos.map { it to it.substringBeforeLast('.') }, keyboard.playing) { model.playOnKeyboard(it) }
+        }
+        if (keyboard.playing != null) {
+            OutlinedButton({ model.stopOnKeyboard() }, Modifier.fillMaxWidth()) { Text("Stop the video") }
         }
     }
 }

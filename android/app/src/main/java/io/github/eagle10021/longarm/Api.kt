@@ -38,6 +38,22 @@ data class KeyboardState(
     val effects: List<String>,
 )
 
+data class KeyboardEffect(val id: Int, val name: String, val speed: Boolean, val brightness: Boolean, val color: Boolean)
+
+/** A USB keyboard with its own lighting, such as a Royal Kludge one. */
+data class UsbKeyboard(
+    val name: String,
+    val effects: List<KeyboardEffect>,
+    /** null until it has been set from the device or this app: the keyboard can't be asked. */
+    val effect: Int?,
+    val speed: Int,
+    val brightness: Int,
+    val color: String,
+    val sleep: Int,
+    val videos: List<String>,
+    val playing: String?,
+)
+
 data class LaptopToggle(val key: String, val label: String, val hint: String, val on: Boolean)
 
 /** A Legion laptop's own controls (Legion Control only). */
@@ -91,6 +107,7 @@ data class DeviceState(
     val keyboard: KeyboardState?,
     /** rgb4, spectrum or white; empty when the keyboard isn't lit, null when the device doesn't say. */
     val keyboardKind: String?,
+    val usbKeyboard: UsbKeyboard?,
     val laptop: LaptopState?,
     val sensors: SensorState?,
     val automations: List<Automation>?,
@@ -241,6 +258,7 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
             device = json.optJSONObject("device")?.let(::parseDevice),
             keyboard = json.optJSONObject("keyboard")?.let(::parseKeyboard),
             keyboardKind = if (json.has("keyboard_kind")) json.getString("keyboard_kind") else null,
+            usbKeyboard = json.optJSONObject("usb_keyboard")?.let(::parseUsbKeyboard),
             laptop = json.optJSONObject("laptop")?.let(::parseLaptop),
             sensors = json.optJSONObject("sensors")?.let(::parseSensors),
             automations = json.optJSONArray("automations")?.let(::parseAutomations),
@@ -290,6 +308,25 @@ class DeviceApi(private val addresses: List<String>, private val token: String, 
         profiles = keyboard.getJSONArray("profiles").strings(),
         effects = keyboard.getJSONArray("effects").strings(),
     )
+
+    private fun parseUsbKeyboard(keyboard: JSONObject): UsbKeyboard {
+        val effects = keyboard.getJSONArray("effects")
+        return UsbKeyboard(
+            name = keyboard.getString("name"),
+            effects = List(effects.length()) { i ->
+                val e = effects.getJSONObject(i)
+                KeyboardEffect(e.getInt("id"), e.getString("name"), e.optBoolean("speed"), e.optBoolean("brightness"),
+                    e.optBoolean("color"))
+            },
+            effect = keyboard.optIntOrNull("effect"),
+            speed = keyboard.getInt("speed"),
+            brightness = keyboard.getInt("brightness"),
+            color = keyboard.optString("color", "ffffff"),
+            sleep = keyboard.getInt("sleep"),
+            videos = (keyboard.optJSONArray("videos") ?: JSONArray()).strings(),
+            playing = if (keyboard.isNull("playing")) null else keyboard.getString("playing"),
+        )
+    }
 
     private fun parseBattery(battery: JSONObject) = BatteryState(
         percent = battery.getInt("capacity"),

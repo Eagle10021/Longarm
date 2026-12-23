@@ -64,6 +64,7 @@ The agent reads `~/.config/longarm/agent.json`, which is created with a new toke
 | `cards_command` | A command, as a list, that prints custom cards. |
 | `ai_engines` | Local AI engines the app can switch between. |
 | `auto_brightness_command` | A command, as a list, that is run with `status` (it prints `on` or `off`), `on` or `off` added. Adds an **Automatic brightness** switch under the built-in screen. |
+| `keyboard_command` | A command, as a list, for the lighting of a USB keyboard, such as `["~/.local/bin/kludgeknight", "remote"]` for Royal Kludge keyboards. It prints the keyboard's state as JSON; a change is added as JSON. |
 | `wallpaper_folders` | Folders of pictures the app can set as the wallpaper. Pictures sent from the phone go into a `Longarm uploads` folder inside the first one. Empty hides the Wallpapers tab. |
 | `wallpaper_command` | A command, as a list, that sets the picture whose path is added to it, and prints the current one without a path. Empty uses Plasma. |
 | `role` | `computer` or `server`. Servers have no lock or sleep, start with shutdown turned off, and need their name typed to shut down. |

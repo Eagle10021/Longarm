@@ -491,6 +491,25 @@ class DeviceViewModel(app: Application) : AndroidViewModel(app) {
         holdPollsUntil = 0L  // the profile's own colours arrive with the next reading
     }
 
+    private fun changeUsbKeyboard(key: String, value: Any, change: (UsbKeyboard) -> UsbKeyboard) {
+        state = state?.let { s -> s.copy(usbKeyboard = s.usbKeyboard?.let(change)) }
+        send("usb-keyboard-$key", "/usb-keyboard", JSONObject().put(key, value))
+    }
+
+    fun setUsbEffect(id: Int) = changeUsbKeyboard("effect", id) { it.copy(effect = id, playing = null) }
+
+    fun setUsbBrightness(level: Int) = changeUsbKeyboard("brightness", level) { it.copy(brightness = level, playing = null) }
+
+    fun setUsbSpeed(speed: Int) = changeUsbKeyboard("speed", speed) { it.copy(speed = speed, playing = null) }
+
+    fun setUsbSleep(step: Int) = changeUsbKeyboard("sleep", step) { it.copy(sleep = step, playing = null) }
+
+    fun setUsbColor(hex: String) = changeUsbKeyboard("color", hex) { it.copy(color = hex, playing = null) }
+
+    fun playOnKeyboard(video: String) = changeUsbKeyboard("play", video) { it.copy(playing = video) }
+
+    fun stopOnKeyboard() = changeUsbKeyboard("stop", true) { it.copy(playing = null) }
+
     fun setPowerProfile(word: String, value: String) {
         state = state?.let { s -> s.copy(power = s.power?.copy(profile = value)) }
         send("power-profile", "/power", JSONObject().put("power_profile", word))

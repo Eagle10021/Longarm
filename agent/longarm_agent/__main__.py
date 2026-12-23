@@ -12,6 +12,7 @@ Settings are in ~/.config/longarm/agent.json, created on the first run with a ne
     cards_command  a command that prints extra read-only cards as JSON (see the README)
     ai_engines     local AI Docker Compose stacks to switch between (see the README)
     auto_brightness_command   turns automatic brightness on or off (see the README)
+    keyboard_command  lighting of a USB keyboard, for example through Kludge Knight (see the README)
     wallpaper_folders, wallpaper_command   pictures the app may set as the wallpaper (see the README)
     listen         addresses to listen on; empty means Tailscale and the home network
     role           "computer" or "server"; servers have no sleep or lock, and start with shutdown turned off
@@ -34,11 +35,12 @@ from .phone_api import PhoneAPI, certificate_fingerprint, ensure_certificate, fo
 CONFIG_DIR = pathlib.Path(os.environ.get("XDG_CONFIG_HOME", pathlib.Path.home() / ".config")) / "longarm"
 CONFIG = CONFIG_DIR / "agent.json"
 DEFAULTS = {"enabled": True, "listen": "", "port": 47126, "token": "", "disks": ["/"], "containers": False,
-            "cards_command": [], "ai_engines": [], "auto_brightness_command": [],
+            "cards_command": [], "ai_engines": [], "auto_brightness_command": [], "keyboard_command": [],
             "wallpaper_folders": [], "wallpaper_command": []}
 TEMPERATURE_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal")
 CONTAINER_CACHE_S = 5
 CARDS_CACHE_S = 60
+KEYBOARD_CACHE_S = 6
 RESTART_TIMEOUT_S = 180
 ANSWER_PREFIX = "pair-answer-"  # --approve and --deny leave a file with this prefix for the running agent
 
@@ -200,6 +202,59 @@ class Cards:
         return self.cached
 
 
+class UsbKeyboard:
+    """
+    A keyboard behind a configured command. It prints the state as JSON, after making the change when one is added as JSON.
+    Read in the background, like the cards.
+    """
+
+    def __init__(self, command):
+        self.command = [os.path.expanduser(part) for part in command]
+        self.lock = threading.Lock()
+        self.changing = threading.Lock()
+        self.cached = None
+        self.cached_at = 0.0
+        self.running = False
+        self.changes = 0
+
+    def _run(self, *change):
+        try:
+            result = subprocess.run([*self.command, *change], capture_output=True, text=True, timeout=15)
+            answer = json.loads(result.stdout)
+            return answer if isinstance(answer, dict) else {"error": "unexpected answer"}
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            logging.warning("Could not run the keyboard command: %s", e)
+            return {"error": "The keyboard command failed"}
+
+    def _keep(self, answer):
+        if "error" not in answer:
+            self.cached = answer if answer.get("connected") else None
+        self.cached_at = time.monotonic()
+
+    def _refresh(self):
+        before = self.changes
+        answer = self._run()
+        with self.lock:
+            self.running = False
+            if before == self.changes:  # otherwise a change has been made since, and its answer is newer
+                self._keep(answer)
+
+    def get(self):
+        with self.lock:
+            if not self.running and (not self.cached_at or time.monotonic() - self.cached_at > KEYBOARD_CACHE_S):
+                self.running = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+        return self.cached
+
+    def route(self, body):
+        with self.changing:
+            answer = self._run(json.dumps(body))
+            with self.lock:
+                self.changes += 1
+                self._keep(answer)
+        return (502, answer) if "error" in answer else (200, {"ok": True})
+
+
 def answer_from_command_line(flag, code):
     """Hands the answer to the running agent through a private file, which it removes after reading."""
     if not code.isdigit() or len(code) != 6:
@@ -233,18 +288,24 @@ def main():
     containers = Containers() if config["containers"] else None
     cards = Cards(config["cards_command"]) if config["cards_command"] else None
 
+    keyboard = UsbKeyboard(config["keyboard_command"]) if config["keyboard_command"] else None
+
     def state():
         snapshot = {"system": stats.snapshot()}
         if containers:
             snapshot["containers"] = containers.list()
         if cards:
             snapshot["cards"] = cards.get()
+        if keyboard and (lights := keyboard.get()):
+            snapshot["usb_keyboard"] = lights
         return snapshot
 
     ai = AIEngines(config["ai_engines"]) if config["ai_engines"] else None
     routes = {"/containers/restart": containers.restart_route} if containers else {}
     if ai:
         routes["/ai"] = ai.route
+    if keyboard:
+        routes["/usb-keyboard"] = keyboard.route
 
     def pair_requested(phone, code):
         logging.info("%s asks to connect. Check its code is %s, then run: python3 -m longarm_agent --approve %s",
