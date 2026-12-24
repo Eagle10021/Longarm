@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,26 +41,26 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -87,15 +88,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -129,6 +133,43 @@ private val POWER_NAMES = mapOf(
     "balanced" to ("balanced" to "Balanced"),
     "performance" to ("performance" to "Performance"),
 )
+
+/** The pages of one device, in the bar at the bottom. */
+private enum class Tab(val label: String, val icon: Int) {
+    Controls("Controls", R.drawable.ic_tune),
+    Status("Status", R.drawable.ic_monitoring),
+    Wallpaper("Wallpaper", R.drawable.ic_wallpaper),
+    Ai("AI", R.drawable.ic_smart_toy),
+}
+
+private fun hasControls(state: DeviceState) = state.screens.isNotEmpty() || state.volumePercent != null ||
+    state.keyboard != null || state.usbKeyboard != null || state.power != null || state.laptop != null ||
+    !state.automations.isNullOrEmpty()
+
+private fun tabsFor(state: DeviceState?) = listOfNotNull(
+    Tab.Controls.takeIf { state == null || hasControls(state) },
+    Tab.Status,
+    Tab.Wallpaper.takeIf { state?.wallpapers == true },
+    Tab.Ai.takeIf { state?.ai != null },
+)
+
+/** The chosen page while the device has it, else its first one. */
+private fun currentTab(chosen: Tab?, state: DeviceState?) = tabsFor(state).let { if (chosen in it) chosen!! else it.first() }
+
+@Composable
+private fun TabBar(tabs: List<Tab>, selected: Tab, onPick: (Tab) -> Unit) {
+    if (tabs.size < 2) return
+    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        tabs.forEach { tab ->
+            NavigationBarItem(
+                selected = tab == selected,
+                onClick = { onPick(tab) },
+                icon = { Icon(painterResource(tab.icon), null) },
+                label = { Text(tab.label, maxLines = 1) },
+            )
+        }
+    }
+}
 
 /** What fills the screen below the menu button. */
 private sealed interface Page {
@@ -168,6 +209,7 @@ private fun LongarmApp(model: DeviceViewModel) {
         model.clearError()
         page = next
     }
+    var chosenTab by rememberSaveable(model.current?.id) { mutableStateOf<Tab?>(null) }
     MaterialTheme(colorScheme = colors) {
         ThemedBackground(settings, theme) {
             val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -187,12 +229,22 @@ private fun LongarmApp(model: DeviceViewModel) {
                     Modifier.fillMaxSize(),
                     containerColor = Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onBackground,
+                    bottomBar = {
+                        if (page == Page.Main && settings.draft == null && model.devices.isNotEmpty()) {
+                            TabBar(tabsFor(model.state), currentTab(chosenTab, model.state)) { chosenTab = it }
+                        }
+                    },
                 ) { padding ->
-                    Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AppContent(model, page, showPage) { scope.launch { drawer.open() } }
+                    val tab = currentTab(chosenTab, model.state)
+                    // each page starts at its top
+                    val scroll = key(page, tab, model.current?.id) { rememberScrollState() }
+                    Box(Modifier.fillMaxSize().verticalScroll(scroll).padding(padding), contentAlignment = Alignment.TopCenter) {
+                        Column(
+                            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (page == Page.Main) 22.dp else 12.dp),
+                        ) {
+                            AppContent(model, page, tab, showPage) { scope.launch { drawer.open() } }
+                        }
                     }
                 }
             }
@@ -240,22 +292,37 @@ private fun MenuItem(label: String, selected: Boolean, server: Boolean = false, 
 }
 
 @Composable
-private fun TopRow(title: String, onMenu: () -> Unit, server: Boolean = false) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        IconButton(onMenu, Modifier.semantics { contentDescription = "Open menu" }) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(3) {
-                    Box(Modifier.size(width = 20.dp, height = 2.dp).background(MaterialTheme.colorScheme.onBackground))
-                }
+private fun TopRow(
+    title: String,
+    onMenu: () -> Unit,
+    server: Boolean = false,
+    about: String = "",
+    end: @Composable () -> Unit = {},
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IconButton(onMenu) { Symbol(R.drawable.ic_menu, MaterialTheme.colorScheme.onBackground, description = "Open menu") }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    title,
+                    Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (server) Label("Server")
+            }
+            if (about.isNotEmpty()) {
+                Text(about, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text(title, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.headlineSmall)
-        if (server) Label("Server")
+        end()
     }
 }
 
 @Composable
-private fun AppContent(model: DeviceViewModel, page: Page, showPage: (Page) -> Unit, onMenu: () -> Unit) {
+private fun AppContent(model: DeviceViewModel, page: Page, tab: Tab, showPage: (Page) -> Unit, onMenu: () -> Unit) {
     val draft = model.settings.draft
     if (draft != null) {
         ThemeEditor(model.settings, draft)
@@ -281,9 +348,16 @@ private fun AppContent(model: DeviceViewModel, page: Page, showPage: (Page) -> U
             DeviceForm(model, page.device, onClose = toMain)
         }
         else -> {
-            TopRow(model.current?.name ?: "Longarm", onMenu, model.current?.role == "server")
+            val address = model.connectedAddress
+            val about = listOfNotNull(
+                if (address.isBlank()) "Connecting" else networkLabel(address),
+                model.state?.battery?.let { "battery ${it.percent}%" },
+            ).joinToString(", ")
+            TopRow(model.current?.name ?: "Longarm", onMenu, model.current?.role == "server", about) {
+                model.state?.device?.let { PowerMenu(model, it) }
+            }
             model.update?.let { UpdateCard(model, it) }
-            Controls(model)
+            DevicePage(model, tab)
         }
     }
 }
@@ -437,11 +511,18 @@ private fun DeviceSettings(model: DeviceViewModel, info: DeviceInfo) {
 }
 
 @Composable
-private fun DevicePower(model: DeviceViewModel, info: DeviceInfo) {
+private fun PowerMenu(model: DeviceViewModel, info: DeviceInfo) {
     val name = model.current?.name ?: "this device"
     val ask = rememberConfirmer()
     var typedShutdown by remember { mutableStateOf(false) }
     val server = info.role == "server"
+    var open by remember { mutableStateOf(false) }
+    val icons = mapOf(
+        "Lock" to R.drawable.ic_lock,
+        "Sleep" to R.drawable.ic_bedtime,
+        "Restart" to R.drawable.ic_restart_alt,
+        "Shut down" to R.drawable.ic_power_settings_new,
+    )
     val actions = buildList {
         if (!server && info.can.lock) add("Lock" to { model.powerAction("lock") })
         if (!server && info.can.sleep) {
@@ -464,15 +545,28 @@ private fun DevicePower(model: DeviceViewModel, info: DeviceInfo) {
     }
     val blocked = (info.allowRestart && !info.can.restart) || (info.allowShutdown && !info.can.shutdown)
     if (actions.isEmpty() && !blocked) return
-    Section("Device") {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            actions.forEach { (label, action) -> OutlinedButton(action) { Text(label) } }
+    Box {
+        IconButton({ open = true }) {
+            Symbol(R.drawable.ic_power_settings_new, MaterialTheme.colorScheme.onBackground, description = "Lock, sleep or turn off")
         }
-        if (blocked) {
-            Text(
-                "This device needs permission before it can restart or shut down from the app. See the README.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(20.dp)) {
+            actions.forEach { (label, action) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        action()
+                    },
+                    leadingIcon = { Icon(painterResource(icons.getValue(label)), null) },
+                )
+            }
+            if (blocked) {
+                Text(
+                    "This device needs permission before it can restart or shut down from the app. See the README.",
+                    Modifier.widthIn(max = 260.dp).padding(16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
     if (typedShutdown) ServerShutdownDialog(name, { typedShutdown = false }) { model.powerAction("shutdown") }
@@ -505,7 +599,7 @@ private fun ServerShutdownDialog(name: String, onDismiss: () -> Unit, onConfirm:
 }
 
 @Composable
-private fun Controls(model: DeviceViewModel) {
+private fun DevicePage(model: DeviceViewModel, tab: Tab) {
     val owner = LocalLifecycleOwner.current
     val device = model.current
     LaunchedEffect(owner, device?.id) {
@@ -517,26 +611,13 @@ private fun Controls(model: DeviceViewModel) {
         }
     }
     model.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    val address = model.connectedAddress
-    Text(
-        if (address.isBlank()) "Connecting" else "Connected over ${networkLabel(address)}",
-        style = MaterialTheme.typography.bodySmall,
-    )
     val state = model.state
-    var selectedTab by rememberSaveable(device?.id) { mutableStateOf(0) }
-    val tabs = listOfNotNull("Controls", "Wallpapers".takeIf { state?.wallpapers == true }, "Specs", "AI".takeIf { state?.ai != null })
-    val tab = selectedTab.coerceAtMost(tabs.lastIndex)
-    PrimaryTabRow(selectedTabIndex = tab) {
-        tabs.forEachIndexed { index, title ->
-            Tab(selected = index == tab, onClick = { selectedTab = index }, text = { Text(title) })
-        }
-    }
     when {
-        tabs[tab] == "Specs" -> Specs(model)
-        tabs[tab] == "Wallpapers" -> Wallpapers(model)
-        tabs[tab] == "AI" && state?.ai != null -> AiTab(model, state.ai)
         state == null -> Text(if (model.error == null) "Connecting" else "Waiting for this device")
-        else -> ControlSections(model, state)
+        tab == Tab.Status -> StatusPage(model, state)
+        tab == Tab.Wallpaper -> Wallpapers(model)
+        tab == Tab.Ai && state.ai != null -> AiTab(model, state.ai)
+        else -> ControlsPage(model, state)
     }
 }
 
@@ -651,21 +732,114 @@ private fun AiTab(model: DeviceViewModel, ai: AiState) {
 }
 
 @Composable
-private fun ControlSections(model: DeviceViewModel, state: DeviceState) {
-    state.battery?.let { Battery(it) }
-    state.sensors?.let { Sensors(it) }
-    state.system?.let { System(it) }
-    if (state.ports) Ports(model)
-    state.containers?.let { Containers(model, it) }
-    state.cards.forEach { InfoCard(it) }
-    Screens(model, state)
-    Sound(model, state)
-    state.keyboard?.let { Keyboard(model, it, state.keyboardKind) }
-    state.usbKeyboard?.let { UsbKeyboardLights(model, it) }
-    state.power?.let { Power(model, it) }
-    state.laptop?.let { Laptop(model, it) }
-    state.automations?.takeIf { it.isNotEmpty() }?.let { Automations(model, it) }
-    state.device?.let { DevicePower(model, it) }
+private fun ControlsPage(model: DeviceViewModel, state: DeviceState) {
+    val levels = buildList<@Composable (Shape) -> Unit> {
+        state.volumePercent?.let { level ->
+            add { shape ->
+                BigSlider(
+                    if (state.muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up,
+                    "Volume",
+                    level,
+                    shape,
+                    value = if (state.muted) "Muted" else "$level%",
+                    iconAction = if (state.muted) "Unmute" else "Mute",
+                    onIcon = { model.setMuted(!state.muted) },
+                ) { model.setVolume(it) }
+            }
+        }
+        state.screens.forEach { screen ->
+            val label = if (screen.internal) "Built-in screen" else screen.label
+            add { shape -> BigSlider(R.drawable.ic_light_mode, label, screen.percent, shape) { model.setBrightness(screen, it) } }
+            screen.auto?.let { auto ->
+                add { shape ->
+                    Box(Modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 18.dp, vertical = 8.dp)) {
+                        SwitchLine("Automatic brightness", "", auto) { model.setAutoBrightness(it) }
+                    }
+                }
+            }
+        }
+    }
+    if (levels.isNotEmpty()) Group(levels)
+    state.power?.let { PowerMode(model, it) }
+    val rows = buildList<@Composable (Shape) -> Unit> {
+        state.power?.let { power -> add { shape -> Charging(model, power, shape) } }
+        state.keyboard?.let { keyboard ->
+            val name = if (state.keyboardKind == "white") "Keyboard backlight" else "Keyboard lights"
+            add { shape ->
+                FoldRow(R.drawable.ic_keyboard, name, keyboard.brightness, shape) { Keyboard(model, keyboard, state.keyboardKind) }
+            }
+        }
+        state.usbKeyboard?.let { keyboard ->
+            val effect = keyboard.effects.firstOrNull { it.id == keyboard.effect }?.name.orEmpty()
+            add { shape -> FoldRow(R.drawable.ic_keyboard, keyboard.name, effect, shape) { UsbKeyboardLights(model, keyboard) } }
+        }
+        state.laptop?.let { laptop -> add { shape -> FoldRow(R.drawable.ic_laptop_windows, "Laptop switches", "", shape) { Laptop(model, laptop) } } }
+        state.automations?.takeIf { it.isNotEmpty() }?.let { rules ->
+            add { shape -> FoldRow(R.drawable.ic_bolt, "Automations", "${rules.count { it.enabled }} on", shape) { Automations(model, rules) } }
+        }
+    }
+    if (rows.isNotEmpty()) Group(rows)
+}
+
+private fun fanText(speeds: List<Int>) = if (speeds.all { it == 0 }) "Off" else "${speeds.max()} rpm"
+
+@Composable
+private fun StatusPage(model: DeviceViewModel, state: DeviceState) {
+    var ports by remember(model.current?.id) { mutableStateOf<List<Port>?>(null) }
+    val owner = LocalLifecycleOwner.current
+    if (state.ports) {
+        LaunchedEffect(owner, model.current?.id) {
+            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.watchPorts { ports = it } }
+        }
+    }
+    val sensors = state.sensors
+    val system = state.system
+    val gauges = buildList {
+        fun chip(name: String, chip: ChipReading) {
+            val use = if (chip.state == "suspended") "Asleep" else reading(chip.use, "%") + " used"
+            val watts = chip.power?.takeIf { chip.state != "suspended" }?.let { ", %.0f W".format(it) }.orEmpty()
+            add(Gauge(reading(chip.temp, "°"), chip.temp?.let { it / 100f }, name, use + watts))
+        }
+        sensors?.cpu?.let { chip("Processor", it) }
+        sensors?.gpu?.let { chip("Graphics", it) }
+        if (isEmpty() && system != null) {
+            add(Gauge("${system.cpuPercent}%", system.cpuPercent / 100f, "Processor", system.temperature?.let { "$it °C" } ?: "in use"))
+            add(Gauge("${system.memoryPercent}%", system.memoryPercent / 100f, "Memory", "in use"))
+        }
+    }
+    if (gauges.isNotEmpty()) Dials(gauges)
+    val rows = buildList<@Composable (Shape) -> Unit> {
+        state.battery?.let { battery ->
+            add { shape -> FoldRow(R.drawable.ic_battery_full, "Battery", "${battery.percent}%", shape) { Battery(battery) } }
+        }
+        val fans = listOfNotNull(sensors?.cpu?.fan?.let { "Processor" to it }, sensors?.gpu?.fan?.let { "Graphics" to it })
+        if (fans.isNotEmpty()) {
+            add { shape ->
+                FoldRow(R.drawable.ic_mode_fan, "Fans", fanText(fans.map { it.second }), shape) {
+                    fans.forEach { (name, speed) -> Meter(name, "$speed rpm", speed / (sensors?.fanScale ?: 5000).toFloat()) }
+                }
+            }
+        }
+        system?.let {
+            add { shape -> FoldRow(R.drawable.ic_storage, "System", "Up ${uptimeText(it.uptimeSeconds)}", shape) { System(it) } }
+        }
+        ports?.let { list -> add { shape -> FoldRow(R.drawable.ic_cable, "Connections", "${list.size}", shape) { Ports(list) } } }
+        state.containers?.let { list ->
+            val running = list.count { it.running }
+            add { shape ->
+                FoldRow(R.drawable.ic_deployed_code, "Containers", "$running of ${list.size}", shape, warning = running < list.size) {
+                    Containers(model, list)
+                }
+            }
+        }
+        state.cards.forEach { card ->
+            val warnings = card.rows.count { it.warning }
+            val value = if (warnings > 0) "$warnings to check" else card.rows.singleOrNull()?.value.orEmpty()
+            add { shape -> FoldRow(R.drawable.ic_dns, card.title, value, shape, warning = warnings > 0) { InfoCard(card) } }
+        }
+        add { shape -> FoldRow(R.drawable.ic_info, "About this device", "", shape) { Specs(model) } }
+    }
+    Group(rows)
 }
 
 /** Returns a function that runs an action, first asking in a dialog when the first argument is true. */
@@ -690,6 +864,10 @@ private fun rememberConfirmer(): (Boolean, String, () -> Unit) -> Unit {
 
 @Composable
 private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalInRow.current) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        return
+    }
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
@@ -782,54 +960,6 @@ private fun Containers(model: DeviceViewModel, containers: List<Container>) {
             },
             dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } },
         )
-    }
-}
-
-@Composable
-private fun PercentSlider(label: String, percent: Int, onChange: (Int) -> Unit) {
-    Reading(label, "$percent%")
-    Slider(percent.toFloat(), { onChange(it.toInt()) }, valueRange = 0f..100f)
-}
-
-@Composable
-private fun Screens(model: DeviceViewModel, state: DeviceState) {
-    if (state.screens.isEmpty()) return
-    Section("Screens") {
-        state.screens.forEach { screen ->
-            val label = if (screen.internal) "Built-in screen" else screen.label
-            PercentSlider(label, screen.percent) { model.setBrightness(screen, it) }
-            screen.auto?.let { auto ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Automatic brightness", Modifier.weight(1f))
-                    Switch(auto, { model.setAutoBrightness(it) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Sound(model: DeviceViewModel, state: DeviceState) {
-    val level = state.volumePercent ?: return
-    Section("Sound") {
-        PercentSlider("Volume", level) { model.setVolume(it) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Mute", Modifier.weight(1f))
-            Switch(state.muted, { model.setMuted(it) })
-        }
-    }
-}
-
-@Composable
-private fun Choices(options: List<Pair<String, String>>, selected: String?, onPick: (String) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        options.forEachIndexed { index, (value, label) ->
-            SegmentedButton(
-                selected = value == selected,
-                onClick = { onPick(value) },
-                shape = SegmentedButtonDefaults.itemShape(index, options.size),
-            ) { Text(label) }
-        }
     }
 }
 
@@ -982,14 +1112,8 @@ private fun linkText(mbps: Double) = when {
 
 /** What is plugged into the device. Each connection is a cable whose dashes run the way the data goes. */
 @Composable
-private fun Ports(model: DeviceViewModel) {
-    var ports by remember(model.current?.id) { mutableStateOf<List<Port>?>(null) }
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, model.current?.id) {
-        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.watchPorts { ports = it } }
-    }
-    val shown = ports ?: return
-    Section("Ports") {
+private fun Ports(shown: List<Port>) {
+    Section("Connections") {
         if (shown.isEmpty()) Text("Nothing is plugged in.")
         shown.forEach { port -> key(port.id) { PortRow(port) } }
         if (shown.any { it.estimate && it.received + it.sent > 0 }) {
@@ -1104,23 +1228,33 @@ private fun KeyboardPicture(model: DeviceViewModel, painting: Boolean) {
 }
 
 @Composable
-private fun Power(model: DeviceViewModel, power: PowerState) {
+private fun PowerMode(model: DeviceViewModel, power: PowerState) {
     val ask = rememberConfirmer()
-    val askFirst = model.settings.confirmPower
-    Section("Power") {
-        val profiles = power.profiles.mapNotNull { value -> POWER_NAMES[value]?.let { value to it } }
-        if (profiles.isNotEmpty()) {
-            Text("Performance", style = MaterialTheme.typography.labelLarge)
-            Choices(profiles.map { (value, names) -> value to names.second }, power.profile) { value ->
-                val (word, label) = POWER_NAMES.getValue(value)
-                ask(askFirst, "Change performance to $label?") { model.setPowerProfile(word, value) }
-            }
+    val profiles = power.profiles.mapNotNull { value -> POWER_NAMES[value]?.let { value to it } }
+    if (profiles.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "Power mode",
+            Modifier.padding(start = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge,
+        )
+        Choices(profiles.map { (value, names) -> value to names.second }, power.profile) { value ->
+            val (word, label) = POWER_NAMES.getValue(value)
+            ask(model.settings.confirmPower, "Change performance to $label?") { model.setPowerProfile(word, value) }
         }
-        Text("Charging", style = MaterialTheme.typography.labelLarge)
-        val offered = CHARGE_MODES.filter { power.chargeModes == null || it.second in power.chargeModes }
+    }
+}
+
+@Composable
+private fun Charging(model: DeviceViewModel, power: PowerState, shape: Shape) {
+    val ask = rememberConfirmer()
+    val offered = CHARGE_MODES.filter { power.chargeModes == null || it.second in power.chargeModes }
+    val now = offered.firstOrNull { it.second == power.chargeMode }?.third.orEmpty()
+    FoldRow(R.drawable.ic_battery_full, "Charging", now, shape) {
         Choices(offered.map { it.second to it.third }, power.chargeMode) { label ->
             val mode = CHARGE_MODES.first { it.second == label }
-            ask(askFirst, "Change charging to ${mode.third}?") { model.setChargeMode(mode.first, label) }
+            ask(model.settings.confirmPower, "Change charging to ${mode.third}?") { model.setChargeMode(mode.first, label) }
         }
     }
 }
@@ -1137,33 +1271,6 @@ private fun Meter(label: String, value: String, fraction: Float?) {
             modifier = Modifier.fillMaxWidth(),
             color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         )
-    }
-}
-
-@Composable
-private fun Sensors(sensors: SensorState) {
-    Section("Sensors") {
-        sensors.cpu?.let { cpu ->
-            Text("CPU", style = MaterialTheme.typography.labelLarge)
-            Meter("Use", reading(cpu.use, "%"), cpu.use?.let { it / 100f })
-            Meter("Temperature", reading(cpu.temp, " °C"), cpu.temp?.let { it / 100f })
-            cpu.fan?.let { Meter("Fan", "$it rpm", it / sensors.fanScale.toFloat()) }
-        }
-        sensors.gpu?.let { gpu ->
-            Text("GPU", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
-            if (gpu.state == "suspended") {
-                Text(
-                    "Asleep, saving power",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Meter("Use", reading(gpu.use, "%"), gpu.use?.let { it / 100f })
-                gpu.power?.let { Reading("Power", "%.1f W".format(it)) }
-            }
-            Meter("Temperature", reading(gpu.temp, " °C"), gpu.temp?.let { it / 100f })
-            gpu.fan?.let { Meter("Fan", "$it rpm", it / sensors.fanScale.toFloat()) }
-        }
     }
 }
 
